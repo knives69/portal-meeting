@@ -1,0 +1,5 @@
+build/
+libs/
+tmp_dl/
+*.log
+.DS_Store

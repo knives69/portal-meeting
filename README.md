@@ -1,0 +1,43 @@
+# Portal Meeting (`dev.portal.meeting`)
+
+Turn a **Meta Portal / Portal+** (`aloha`, Android 9) into a low-latency PC webcam for **Zoom, Meet, Teams, TeamViewer, and OBS Studio** over USB (`adb forward`) or Wi-Fi — **zero root / zero `uid 0` required**.
+
+## Features
+- **720p @ 30 fps Smart Camera**: Uses Meta's AI-tracking `Device 0` (`1280×720`) with hardware dewarp.
+- **Real Portal Microphone**: 48 kHz mono `AudioRecord` (`VOICE_COMMUNICATION` hardware AEC or raw `MIC`), exposed via RTSP AAC and HTTP WAV.
+- **30 fps GPU Virtual Backgrounds & Blur**: OpenGL ES 2.0 compositor (`GlCompositor`) + MediaPipe `selfie_segmenter_landscape.tflite` (`SegmenterEngine`) with 3×3 colour-guided joint bilateral edge smoothing, live switching between `Off`, `Blur`, and 10 virtual backgrounds (`bg_01`–`bg_10`) with zero camera restart.
+- **Dual Streaming Protocols**:
+  - **RTSP** (`rtsp://<portal-ip>:8554/stream`): Hardware Qualcomm Venus H.264 + AAC (`TCP interleaved` for `adb forward` + `UDP unicast`).
+  - **HTTP** (`http://<portal-ip>:8080/`): `/video` (MJPEG), `/shot.jpg`, `/audio.wav`, `/status`, `/api/config`, and browser control panel.
+- **On-Demand Standby**: Automatically closes camera & mic 8 seconds after all clients and preview disconnect (0% idle CPU).
+
+## Quick Install (ADB, zero root)
+
+```bash
+adb install -r -g portal-meeting.apk
+adb shell pm grant dev.portal.meeting android.permission.CAMERA
+adb shell pm grant dev.portal.meeting android.permission.RECORD_AUDIO
+adb shell appops set dev.portal.meeting CAMERA allow
+adb shell appops set dev.portal.meeting RECORD_AUDIO allow
+adb shell am start -n dev.portal.meeting/.MainActivity
+```
+
+### USB Tunneling (for OBS / PC)
+```bash
+adb forward tcp:8088 tcp:8080
+adb forward tcp:8554 tcp:8554
+```
+- **OBS Media Source (RTSP)**: `rtsp://127.0.0.1:8554/stream` (or `rtsp://<portal-ip>:8554/stream` over Wi-Fi)
+- **Browser / MJPEG**: `http://127.0.0.1:8088/video`
+
+## Build from Source (Zero Gradle)
+
+```bash
+./scripts/fetch-deps.sh
+./scripts/build.sh
+```
+
+## Credits
+- Original concept & Camera2/MJPEG baseline: [moonubhunter/portal-tv-webcam](https://github.com/moonubhunter/portal-tv-webcam)
+- MediaPipe segmentation & joint bilateral shader techniques: [sgranman/portalsnap](https://github.com/sgranman/portalsnap)
+- Virtual background images: [letmaik/meeting-backgrounds](https://github.com/letmaik/meeting-backgrounds)
