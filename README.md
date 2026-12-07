@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="icon.png" width="112" alt="Portal Meeting icon" />
+</p>
+
 # Portal Meeting (`dev.portal.meeting`)
 
 Turn a **Meta Portal / Portal+** (`aloha`, Android 9) into a low-latency PC webcam for **Zoom, Meet, Teams, TeamViewer, and OBS Studio** over USB (`adb forward`) or Wi-Fi — **zero root / zero `uid 0` required**.
@@ -37,7 +41,8 @@ adb forward tcp:8554 tcp:8554
 ./scripts/build.sh
 ```
 
-## Credits
-- Original concept & Camera2/MJPEG baseline: [moonubhunter/portal-tv-webcam](https://github.com/moonubhunter/portal-tv-webcam)
-- MediaPipe segmentation & joint bilateral shader techniques: [sgranman/portalsnap](https://github.com/sgranman/portalsnap)
-- Virtual background images: [letmaik/meeting-backgrounds](https://github.com/letmaik/meeting-backgrounds)
+## Credits & Acknowledgements
+- **[moonubhunter/portal-tv-webcam](https://github.com/moonubhunter/portal-tv-webcam)** — Original Meta Portal PC webcam philosophy, Camera2/MJPEG baseline, and USB/OBS workflow.
+- **[sgranman/portalsnap](https://github.com/sgranman/portalsnap)** — MediaPipe `selfie_segmenter_landscape` CPU segmentation pipeline, temporal EMA/hysteresis smoothing, and OpenGL ES 3×3 colour-guided joint bilateral mask composite shader.
+- **[letmaik/meeting-backgrounds](https://github.com/letmaik/meeting-backgrounds)** — Virtual meeting background images (`bbc_joy_of_sets`, `pixar`, `fox_animation`, `iwm`).
+- **[Google MediaPipe Tasks Vision](https://developers.google.com/mediapipe)** — On-device `ImageSegmenter` (`com.google.mediapipe:tasks-vision:1.0.0`) and `selfie_segmenter_landscape.tflite`.
