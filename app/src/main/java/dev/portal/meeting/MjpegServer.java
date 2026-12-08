@@ -32,7 +32,7 @@ public class MjpegServer {
     private static final int MAX_SHORT_CLIENTS = 12;
     private static final int MAX_VIDEO_CLIENTS = 4;
     private static final int MAX_AUDIO_CLIENTS = 4;
-    private static final long STREAM_IDLE_TIMEOUT_MS = 15_000L;
+    private static final long STREAM_IDLE_TIMEOUT_MS = 30_000L;
     private static final int MAX_HEADER_LINE = 2048;
     private static final int MAX_HEADERS = 32;
 
@@ -163,7 +163,17 @@ public class MjpegServer {
                     videoSlots.release();
                 }
             } else if (path.startsWith("/shot") || path.startsWith("/photo")) {
-                serveShot(out);
+                shortSlots.release();
+                holdingShort = false;
+                if (!videoSlots.tryAcquire()) {
+                    serveError(out, "503 Service Unavailable", "{\"ok\":false,\"error\":\"Too many video clients\"}");
+                    return;
+                }
+                try {
+                    serveShot(out);
+                } finally {
+                    videoSlots.release();
+                }
             } else if ("/audio.wav".equals(path) || "/audio".equals(path)) {
                 shortSlots.release();
                 holdingShort = false;
@@ -210,6 +220,7 @@ public class MjpegServer {
         int colon = h.lastIndexOf(':');
         if (colon > 0) h = h.substring(0, colon);
         if ("localhost".equals(h)) return true;
+        if (h.endsWith(".local") && h.matches("[a-z0-9.-]+")) return true;
         return h.matches("\\d{1,3}(\\.\\d{1,3}){3}");
     }
 
@@ -477,6 +488,7 @@ public class MjpegServer {
         String header =
                 "HTTP/1.0 200 OK\r\n" +
                 "Connection: close\r\n" +
+                "Cache-Control: no-store\r\n" +
                 "Content-Type: text/html; charset=utf-8\r\n" +
                 "Content-Length: " + b.length + "\r\n\r\n";
         out.write(header.getBytes(StandardCharsets.US_ASCII));

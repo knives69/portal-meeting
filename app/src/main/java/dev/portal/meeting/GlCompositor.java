@@ -231,7 +231,7 @@ public class GlCompositor {
             if (stToRelease != null) { try { stToRelease.release(); } catch (Throwable ignored) {} }
             return;
         }
-        glHandler.post(() -> {
+        boolean posted = glHandler.post(() -> {
             if (surfaceToRelease == null || previewSurfaceRef == surfaceToRelease) {
                 releasePreviewEgl();
             }
@@ -242,6 +242,10 @@ public class GlCompositor {
                 try { stToRelease.release(); } catch (Throwable ignored) {}
             }
         });
+        if (!posted) {
+            if (surfaceToRelease != null) { try { surfaceToRelease.release(); } catch (Throwable ignored) {} }
+            if (stToRelease != null) { try { stToRelease.release(); } catch (Throwable ignored) {} }
+        }
     }
 
     public void setEncoderSurface(final Surface surface) {

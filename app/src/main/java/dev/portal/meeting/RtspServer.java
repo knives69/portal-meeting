@@ -1,5 +1,6 @@
 package dev.portal.meeting;
 
+import android.os.SystemClock;
 import android.util.Log;
 
 import java.io.BufferedInputStream;
@@ -35,6 +36,8 @@ public final class RtspServer {
     private static final int MAX_HEADER_LINE = 2048;
     private static final int MAX_HEADERS = 32;
     private static final int SEND_QUEUE_CAP = 96;
+    private static final long STALLED_WRITE_TIMEOUT_MS = 30_000L;
+    private static final long KEYFRAME_DEBOUNCE_MS = 500L;
 
     public interface StreamDemandCallback {
         void onRtspClientConnected();
@@ -154,6 +157,8 @@ public final class RtspServer {
         private AudioEngine.AacListener audioListener;
         private final ArrayBlockingQueue<RtpOutbound> sendQueue = new ArrayBlockingQueue<>(SEND_QUEUE_CAP);
         private Thread senderThread;
+        private volatile long lastWriteMs = SystemClock.elapsedRealtime();
+        private long lastKfRequestMs = 0L;
 
         ClientSession(Socket s) {
             this.socket = s;
@@ -171,8 +176,15 @@ public final class RtspServer {
                     try {
                         reqLine = readLineBounded(in, MAX_HEADER_LINE);
                     } catch (SocketTimeoutException te) {
-                        if (playing) continue; // N2: keep active streaming session alive
-                        break;                 // abandoned handshake: release slot
+                        if (playing) {
+                            // R3: Reap stalled client if sender thread hasn't completed a write in >30s
+                            if (SystemClock.elapsedRealtime() - lastWriteMs > STALLED_WRITE_TIMEOUT_MS) {
+                                closed = true;
+                                break;
+                            }
+                            continue; // R2/N2: keep active healthy streaming session alive
+                        }
+                        break; // abandoned handshake: release slot
                     }
                     if (reqLine == null) break;
                     if (reqLine.isEmpty()) continue;
@@ -336,6 +348,7 @@ public final class RtspServer {
         private void startStreaming() {
             playing = true;
             waitingForKeyFrame = true;
+            lastWriteMs = SystemClock.elapsedRealtime();
             if (senderThread == null) {
                 senderThread = new Thread(this::senderLoop, "rtsp-tx-" + sessionId);
                 senderThread.setDaemon(true);
@@ -357,8 +370,10 @@ public final class RtspServer {
                         sendH264Nalu(nalu, ptsUs);
                     };
                     enc.addListener(videoListener);
-                    enc.requestKeyFrame();
                 }
+            }
+            if (videoSetup) {
+                requestKeyFrameDebounced();
             }
             if (audioSetup && audioListener == null) {
                 AudioEngine ae = callback.getAudioEngine();
@@ -381,9 +396,11 @@ public final class RtspServer {
                         synchronized (writeLock) {
                             out.write(item.pkt);
                         }
+                        lastWriteMs = SystemClock.elapsedRealtime();
                     } else if (udpSocket != null && item.udpPort > 0) {
                         InetAddress addr = socket.getInetAddress();
                         udpSocket.send(new DatagramPacket(item.pkt, item.pkt.length, addr, item.udpPort));
+                        lastWriteMs = SystemClock.elapsedRealtime();
                     }
                 }
             } catch (InterruptedException ignored) {
@@ -468,13 +485,20 @@ public final class RtspServer {
             }
             System.arraycopy(payload, off, pkt, p, len);
 
-            // Non-blocking enqueue: drop + resync on keyframe for slow client instead of stalling MediaCodec.
+            // Non-blocking enqueue: drop + debounced keyframe resync for slow client instead of stalling MediaCodec.
             if (!sendQueue.offer(new RtpOutbound(pkt, udpPort))) {
                 sendQueue.clear();
                 waitingForKeyFrame = true;
-                H264Encoder enc = callback.getH264Encoder();
-                if (enc != null) enc.requestKeyFrame();
+                requestKeyFrameDebounced();
             }
+        }
+
+        private void requestKeyFrameDebounced() {
+            long now = SystemClock.elapsedRealtime();
+            if (now - lastKfRequestMs < KEYFRAME_DEBOUNCE_MS) return;
+            lastKfRequestMs = now;
+            H264Encoder enc = callback.getH264Encoder();
+            if (enc != null) enc.requestKeyFrame();
         }
 
         private void cleanup() {
