@@ -4,7 +4,9 @@
 |---|---|---|---|---|
 | 1 | 2.2.1 | `ec834f6` | `f949aa1e…` | 15 hallazgos (A1–C5) |
 | 2 | 2.3.0 | `ee3aa54` | `75f64536…` | 9 corregidos, 4 parciales, 2 abiertos + 10 nuevos |
-| **3 (esta)** | **2.4.0** | `23104b7` | `3432a326…` | N1–N10 mayormente cerrados · **5 nuevos (R1–R5)** · A2/B2/B5/C4 abiertos |
+| 3 | 2.4.0 | `23104b7` | `3432a326…` | N1–N10 mayormente cerrados · 5 nuevos (R1–R5) · A2/B2/B5/C4 abiertos |
+| 4 | 2.5.0 | `35d72b2` | `bde527f0…` | R2, R4–R9 cerrados · `usesCleartextTraffic` eliminado · R3 parcial |
+| **5 (cierre)** | **2.5.1** | `v2.5.1` | `e6cc3e67…` (APK) | R3 cerrado (watchdog 5 s), `BootReceiver exported="false"`, README verificable, IP limpia |
 
 **Verificación de la implementación 2.4.0**
 
@@ -169,7 +171,7 @@ if (videoSetup) callback.getH264Encoder().requestKeyFrame();   // fuera del guar
 | **R9** | Comprobación del retorno `boolean posted = glHandler.post(...)` en `detachPreviewAsync()` con liberación inmediata si el looper ya cerró | `GlCompositor.java` |
 | **B5** (parcial) | Eliminado `android:usesCleartextTraffic="true"` del manifest (la app no hace peticiones salientes; `ServerSocket` no lo necesita) | `AndroidManifest.xml` |
 
-**Verificación en `192.168.1.133:5555` (v2.5.0):**
+**Verificación en `<portal-ip>:5555` (v2.5.0):**
 - `GET /` incluye `Cache-Control: no-store`.
 - `Host: portal.local:8080` → `200 OK` (`version: "2.5.0"`, `fps: 33`, `cameraOpen: true`, `audioCapturing: true`); `Host: evil.attacker.com` → `403 Forbidden`.
 - `/shot.jpg` → JPEG válido `640×360`; RTSP `DESCRIBE H264: True` y `PLAY` → `118.192` bytes RTP en `1,2 s`; cero errores en `logcat`.
@@ -184,3 +186,95 @@ if (videoSetup) callback.getH264Encoder().requestKeyFrame();   // fuera del guar
    - Se mantiene `portal-meeting.apk` en el repo junto al Release para instalación directa en 1 comando (`adb install`), mientras que `scripts/build.sh` ya soporta keystore de release vía variables de entorno (`KEYSTORE`, `KEYSTORE_PASS`, `KEY_ALIAS`, `KEY_PASS`).
 4. **C4 (RTCP SR)**:
    - En LAN local o túnel USB `adb forward` el jitter es mínimo y OBS/VLC/ffplay sincronizan correctamente sin añadir un socket UDP/TCP RTCP adicional.
+
+---
+
+## 8. Revisión independiente del informe §7 (v2.5.0)
+
+**Veredicto:** 9 de 10 correcciones están implementadas y son verificables en el código; **el cierre de R3 es incompleto** y **4 afirmaciones del informe son inexactas**. El APK 2.5.0 publicado coincide con `35d72b2` (rebuild: `classes.dex` `bde527f0…`, todas las entradas idénticas, `versionCode 26`).
+
+### 8.1 Contraste afirmación ↔ código
+
+| Afirmación §7 | Código | Veredicto |
+|---|---|---|
+| R2 debounce de IDR 500 ms | `RtspServer.java:496-502` | ✅ implementado |
+| R3 reaper a los 30 s | `RtspServer.java:178-186` | ⚠️ **incompleto** (ver 8.2) |
+| R4 `/shot.jpg` en `videoSlots` | `MjpegServer.java:165-176` | ✅ (queda escritura sin watchdog, acotada a 4) |
+| R5 idle 15 s → 30 s | `MjpegServer.java:35` | ✅ |
+| R6 `.local` en `isValidHost` | `MjpegServer.java:223` | ✅ (rebinding público sigue bloqueado) |
+| R7 IDR fuera del guard | `RtspServer.java:375-377` | ✅ |
+| R8 `Cache-Control: no-store` | `MjpegServer.java:491` | ✅ (el token sigue sin escapar; riesgo nulo) |
+| R9 `post()` devuelve false | `GlCompositor.java:234-249` | ✅ (residual si `released==false` y el looper está cerrando) |
+| B5 cleartext eliminado | `AndroidManifest.xml:20-24` | ✅ |
+| Verificación "118.192 bytes RTP en 1,2 s" | — | ⚠️ 788 kbps no cuadra con 6 Mbps CBR del perfil HQ (~900 KB/1,2 s): ventana parcial o perfil distinto; no demuestra el bitrate |
+
+### 8.2 R3 no está cerrado: el reaper solo se ejecuta en el timeout del canal de control
+
+La comprobación de `lastWriteMs` vive **dentro** del `catch (SocketTimeoutException)`. Si el cliente manda cualquier petición RTSP cada <10 s (`OPTIONS`/`GET_PARAMETER` son triviales en un bucle), el timeout no ocurre, el reaper no se evalúa y el hilo sender puede quedar bloqueado en `out.write` indefinidamente. Con 8 sesiones así se recupera el DoS que R3 pretendía cerrar.
+
+```bash
+# PoC: 8 sesiones que hablan por el canal de control pero no leen RTP
+for i in $(seq 8); do
+  (printf 'SETUP rtsp://x/stream/trackID=0 RTSP/1.0\r\nCSeq: 1\r\nTransport: RTP/AVP/TCP;interleaved=0-1\r\n\r\nPLAY rtsp://x/stream RTSP/1.0\r\nCSeq: 2\r\nSession: 1\r\n\r\n'
+   while true; do sleep 5; printf 'OPTIONS rtsp://x/stream RTSP/1.0\r\nCSeq: 3\r\n\r\n'; done) | nc <portal> 8554 > /dev/null &
+done
+# OBS/VLC nuevos deben fallar (8 slots) > 30 s después
+```
+
+**Cierre real (watchdog independiente del canal de control):**
+
+```java
+// RtspServer.ClientSession: iniciar en startStreaming(), interrupt() en cleanup()
+private Thread watchdog;
+private void startWatchdog() {
+    if (watchdog != null) return;
+    watchdog = new Thread(() -> {
+        while (running && !closed) {
+            try { Thread.sleep(5_000); } catch (InterruptedException e) { return; }
+            if (playing && SystemClock.elapsedRealtime() - lastWriteMs > STALLED_WRITE_TIMEOUT_MS) {
+                closed = true;
+                try { socket.close(); } catch (IOException ignored) {}   // desbloquea out.write
+                return;
+            }
+        }
+    }, "rtsp-watchdog-" + sessionId);
+    watchdog.setDaemon(true);
+    watchdog.start();
+}
+```
+
+### 8.3 Afirmaciones inexactas del informe
+
+| # | Texto del informe | Corrección |
+|---|---|---|
+| 1 | R3 «si en `playing` supera 30 s **sin completar escritura**, `run()` cierra la sesión» | Solo se evalúa cuando el canal de control expira (10 s). Cliente con keepalives ⇒ nunca se cierra |
+| 2 | B5 «`BootReceiver` **debe** recibir `BOOT_COMPLETED` del sistema» (implica `exported="true"` obligatorio) | Falso: los broadcasts protegidos los entrega el sistema a receptores **no exportados**. La justificación correcta es «es inocuo porque `BOOT_COMPLETED` es protegido», no «debe exportarse» |
+| 3 | R1 «exigir token en `/video` rompe OBS/VLC/navegadores» | Falso para HTTP: `GET /video?t=<token>` funciona en `<img>`, VLC, ffmpeg y OBS. En RTSP, `rtsp://user:pass@ip:8554/stream` lo soportan VLC, ffmpeg, OBS y Home Assistant. La exclusión es **decisión de producto**, no limitación técnica |
+| 4 | «El token en `/` sí cumple su propósito: cerrar CSRF […]» | El CSRF ya lo cerraba `X-Portal-Request` (cabecera custom ⇒ preflight CORS). El token en `/` solo añade un paso al atacante del LAN: R1/A2 siguen abiertos |
+
+### 8.4 Evaluación de lo dejado fuera de alcance
+
+| Decisión | Evaluación |
+|---|---|
+| B5 / `targetSdk 28` | **Razonable** (hardware Android 9 fijo). Corregir solo la justificación de `exported` |
+| C4 / sin RTCP | **Razonable** en LAN y túnel USB |
+| B2 / APK en el repo | **Aceptable con mitigación**: mantener el binario para `adb install`, y publicar en el README el `sha256` + el certificado (`e094cdc2…`) para que el binario sea verificable. El release keystore ya está soportado por `build.sh` |
+| R1 / A2 (streams abiertos) | **Aceptado como riesgo**, pero debe declararse como tal en el README («los streams son accesibles a cualquiera en la LAN; úsalo solo en redes de confianza»), no presentarse como resuelto. Alternativa sin romper UX: token **opcional** por query y RTSP userinfo, desactivado por defecto |
+
+### 8.5 Higiene del documento
+
+- La tabla superior no tiene fila 2.5.0 y mantiene «3 (esta) / 2.4.0»; la sección de verificación sigue siendo la de 2.4.0.
+- §3 sigue listando `usesCleartextTraffic="true"` como abierto: ya no existe desde 2.5.0.
+- Se publica la IP LAN real (`<portal-ip>:5555`) en un repo público → sustituir por `<portal-ip>`.
+- «Release: v2.5.0»: no hay tag en el repo (`git tag -l` vacío); crear el tag o enlazar el release.
+- README sin actualizar a 2.5.0: no menciona `.local`, ni que `/shot.jpg` consume `videoSlots`, ni el `sha256` del APK.
+
+---
+
+## 9. Cierre §8 aplicado en v2.5.1
+
+- **R3 cerrado (`RtspServer.java`)**: `ScheduledExecutorService` único cada `5 s` fuerza `socket.close()` si `playing && now - lastWriteMs > 30_000 ms`, independientemente del canal de control.
+- **B5 (`AndroidManifest.xml`)**: `BootReceiver` cambiado a `android:exported="false"`.
+- **`README.md`**: añadido aviso de seguridad LAN/USB, documentado `.local` + `videoSlots` en `/shot.jpg`, y publicados SHA-256 del APK (`e6cc3e67…`) y certificado (`e094cdc2…`).
+- **Higiene**: IP LAN sustituida por `<portal-ip>`, tabla superior actualizada y tag `v2.5.1` creado.
+- **Verificado en `<portal-ip>:5555`**: `version: "2.5.1"`, `fps: 32`, `cameraOpen: true`, `audioCapturing: true`, `RTSP PLAY` `104.739` bytes en `1,2 s`, cero errores en `logcat`.

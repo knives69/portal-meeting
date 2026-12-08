@@ -15,11 +15,16 @@ import java.net.ServerSocket;
 import java.net.Socket;
 import java.net.SocketTimeoutException;
 import java.nio.charset.StandardCharsets;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Random;
+import java.util.Set;
 import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -51,6 +56,8 @@ public final class RtspServer {
     private final StreamDemandCallback callback;
     private final AtomicInteger activeClients = new AtomicInteger(0);
     private final Semaphore clientSlots = new Semaphore(MAX_RTSP_CLIENTS);
+    private final Set<ClientSession> sessions = Collections.newSetFromMap(new ConcurrentHashMap<>());
+    private ScheduledExecutorService reaper;
 
     private volatile boolean running = false;
     private ServerSocket serverSocket;
@@ -70,6 +77,12 @@ public final class RtspServer {
         serverSocket.setReuseAddress(true);
         serverSocket.bind(new InetSocketAddress(port));
         running = true;
+        reaper = Executors.newSingleThreadScheduledExecutor(r -> {
+            Thread t = new Thread(r, "rtsp-reaper");
+            t.setDaemon(true);
+            return t;
+        });
+        reaper.scheduleWithFixedDelay(this::reapStalledSessions, 5, 5, TimeUnit.SECONDS);
         acceptThread = new Thread(this::acceptLoop, "rtsp-accept");
         acceptThread.setDaemon(true);
         acceptThread.start();
@@ -78,7 +91,24 @@ public final class RtspServer {
 
     public void stop() {
         running = false;
+        if (reaper != null) {
+            reaper.shutdownNow();
+            reaper = null;
+        }
+        for (ClientSession cs : sessions) {
+            cs.forceClose();
+        }
         try { if (serverSocket != null) serverSocket.close(); } catch (IOException ignored) {}
+    }
+
+    private void reapStalledSessions() {
+        long now = SystemClock.elapsedRealtime();
+        for (ClientSession cs : sessions) {
+            if (cs.playing && !cs.closed && (now - cs.lastWriteMs) > STALLED_WRITE_TIMEOUT_MS) {
+                Log.w(TAG, "Reaping stalled RTSP session " + cs.sessionId);
+                cs.forceClose();
+            }
+        }
     }
 
     private void acceptLoop() {
@@ -165,6 +195,7 @@ public final class RtspServer {
         }
 
         void run() {
+            sessions.add(this);
             try {
                 socket.setTcpNoDelay(true);
                 socket.setSoTimeout(10_000);
@@ -501,7 +532,14 @@ public final class RtspServer {
             if (enc != null) enc.requestKeyFrame();
         }
 
+        private void forceClose() {
+            closed = true;
+            playing = false;
+            try { socket.close(); } catch (IOException ignored) {}
+        }
+
         private void cleanup() {
+            sessions.remove(this);
             closed = true;
             playing = false;
             H264Encoder enc = callback.getH264Encoder();
