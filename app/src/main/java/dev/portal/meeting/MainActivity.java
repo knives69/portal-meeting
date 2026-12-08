@@ -375,7 +375,16 @@ public class MainActivity extends Activity implements TextureView.SurfaceTexture
 
     @Override
     public boolean onSurfaceTextureDestroyed(SurfaceTexture surface) {
-        detachPreview();
+        Surface s = previewSurface;
+        previewSurface = null;
+        CameraService svc = CameraService.getInstance();
+        if (svc != null) {
+            svc.detachPreviewAsync(s, surface);
+            return false; // GL thread releases SurfaceTexture after eglDestroySurface
+        }
+        if (s != null) {
+            try { s.release(); } catch (Throwable ignored) {}
+        }
         return true;
     }
 
@@ -400,13 +409,13 @@ public class MainActivity extends Activity implements TextureView.SurfaceTexture
     }
 
     private void detachPreview() {
+        Surface s = previewSurface;
+        previewSurface = null;
         CameraService svc = CameraService.getInstance();
         if (svc != null) {
-            svc.setPreviewSurfaceBlocking(null);
-        }
-        if (previewSurface != null) {
-            previewSurface.release();
-            previewSurface = null;
+            svc.detachPreviewAsync(s, null);
+        } else if (s != null) {
+            try { s.release(); } catch (Throwable ignored) {}
         }
     }
 

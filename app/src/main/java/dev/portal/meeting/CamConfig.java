@@ -3,6 +3,9 @@ package dev.portal.meeting;
 import android.content.Context;
 import android.content.SharedPreferences;
 
+import java.security.SecureRandom;
+import java.util.Locale;
+
 /**
  * Persistent configuration for Portal Meeting (0 root / 0 uid 0 required).
  * Uses Device 0 (Meta Smart Camera with AI tracking & hardware dewarp) with
@@ -35,6 +38,7 @@ public final class CamConfig {
     public boolean audioEnabled = true;      // Real Portal mic via AudioRecord (0 uid 0)
     public boolean audioUseVoiceComm = true; // true = VOICE_COMMUNICATION (hardware AEC), false = MIC (raw)
     public boolean alwaysOn = false;         // false = On-Demand (0% CPU & sleeps cleanly when idle)
+    public String apiToken = "";             // 32-char per-device hex token for POST /api/config
 
     public boolean isBgEnabled() {
         return bgMode != null && !"off".equals(bgMode);
@@ -99,6 +103,15 @@ public final class CamConfig {
         c.audioEnabled = sp.getBoolean("audioEnabled", true);
         c.audioUseVoiceComm = sp.getBoolean("audioUseVoiceComm", true);
         c.alwaysOn = sp.getBoolean("alwaysOn", false);
+        c.apiToken = sp.getString("apiToken", "");
+        if (c.apiToken == null || c.apiToken.length() < 16) {
+            byte[] buf = new byte[16];
+            new SecureRandom().nextBytes(buf);
+            StringBuilder sb = new StringBuilder(32);
+            for (byte b : buf) sb.append(String.format(Locale.US, "%02x", b & 0xFF));
+            c.apiToken = sb.toString();
+            sp.edit().putString("apiToken", c.apiToken).apply();
+        }
         return c;
     }
 
@@ -109,6 +122,7 @@ public final class CamConfig {
                 .putBoolean("audioEnabled", audioEnabled)
                 .putBoolean("audioUseVoiceComm", audioUseVoiceComm)
                 .putBoolean("alwaysOn", alwaysOn)
+                .putString("apiToken", apiToken)
                 .apply();
     }
 
@@ -119,6 +133,7 @@ public final class CamConfig {
         c.audioEnabled = audioEnabled;
         c.audioUseVoiceComm = audioUseVoiceComm;
         c.alwaysOn = alwaysOn;
+        c.apiToken = apiToken;
         return c;
     }
 }

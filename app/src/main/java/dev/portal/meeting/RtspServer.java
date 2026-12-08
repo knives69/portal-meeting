@@ -2,6 +2,7 @@ package dev.portal.meeting;
 
 import android.util.Log;
 
+import java.io.BufferedInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -11,6 +12,7 @@ import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
+import java.net.SocketTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
 import java.util.Locale;
@@ -162,10 +164,16 @@ public final class RtspServer {
                 socket.setTcpNoDelay(true);
                 socket.setSoTimeout(10_000);
                 out = socket.getOutputStream();
-                InputStream in = socket.getInputStream();
+                InputStream in = new BufferedInputStream(socket.getInputStream(), 4096);
 
                 while (running && !closed) {
-                    String reqLine = readLineBounded(in, MAX_HEADER_LINE);
+                    String reqLine;
+                    try {
+                        reqLine = readLineBounded(in, MAX_HEADER_LINE);
+                    } catch (SocketTimeoutException te) {
+                        if (playing) continue; // N2: keep active streaming session alive
+                        break;                 // abandoned handshake: release slot
+                    }
                     if (reqLine == null) break;
                     if (reqLine.isEmpty()) continue;
 
@@ -333,7 +341,7 @@ public final class RtspServer {
                 senderThread.setDaemon(true);
                 senderThread.start();
             }
-            if (videoSetup) {
+            if (videoSetup && videoListener == null) {
                 H264Encoder enc = callback.getH264Encoder();
                 if (enc != null) {
                     videoListener = (nalu, ptsUs, isKey) -> {
@@ -352,7 +360,7 @@ public final class RtspServer {
                     enc.requestKeyFrame();
                 }
             }
-            if (audioSetup) {
+            if (audioSetup && audioListener == null) {
                 AudioEngine ae = callback.getAudioEngine();
                 if (ae != null) {
                     audioListener = (aac, ptsUs) -> {
@@ -460,8 +468,13 @@ public final class RtspServer {
             }
             System.arraycopy(payload, off, pkt, p, len);
 
-            // Non-blocking enqueue: drop packet for slow client instead of stalling MediaCodec.
-            sendQueue.offer(new RtpOutbound(pkt, udpPort));
+            // Non-blocking enqueue: drop + resync on keyframe for slow client instead of stalling MediaCodec.
+            if (!sendQueue.offer(new RtpOutbound(pkt, udpPort))) {
+                sendQueue.clear();
+                waitingForKeyFrame = true;
+                H264Encoder enc = callback.getH264Encoder();
+                if (enc != null) enc.requestKeyFrame();
+            }
         }
 
         private void cleanup() {

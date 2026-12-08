@@ -3,5 +3,4 @@ libs/
 tmp_dl/
 *.log
 *.idsig
-auditoria.md
 .DS_Store

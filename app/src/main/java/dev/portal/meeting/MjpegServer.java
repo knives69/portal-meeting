@@ -1,7 +1,9 @@
 package dev.portal.meeting;
 
+import android.os.SystemClock;
 import android.util.Log;
 
+import java.io.BufferedInputStream;
 import java.io.BufferedOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -27,7 +29,10 @@ import java.util.concurrent.atomic.AtomicInteger;
 public class MjpegServer {
     private static final String TAG = "PortalMeeting_HTTP";
     private static final String BOUNDARY = "portalframe";
-    private static final int MAX_HTTP_CLIENTS = 16;
+    private static final int MAX_SHORT_CLIENTS = 12;
+    private static final int MAX_VIDEO_CLIENTS = 4;
+    private static final int MAX_AUDIO_CLIENTS = 4;
+    private static final long STREAM_IDLE_TIMEOUT_MS = 15_000L;
     private static final int MAX_HEADER_LINE = 2048;
     private static final int MAX_HEADERS = 32;
 
@@ -38,6 +43,7 @@ public class MjpegServer {
         String getStatusJson();
         String applyConfigParams(Map<String, String> params);
         AudioEngine getAudioEngine();
+        String getApiToken();
     }
 
     private final int port;
@@ -45,7 +51,9 @@ public class MjpegServer {
     private final Controller controller;
     private final AtomicInteger mjpegClients = new AtomicInteger(0);
     private final AtomicInteger audioClients = new AtomicInteger(0);
-    private final Semaphore clientSlots = new Semaphore(MAX_HTTP_CLIENTS);
+    private final Semaphore shortSlots = new Semaphore(MAX_SHORT_CLIENTS);
+    private final Semaphore videoSlots = new Semaphore(MAX_VIDEO_CLIENTS);
+    private final Semaphore audioSlots = new Semaphore(MAX_AUDIO_CLIENTS);
 
     private volatile boolean running;
     private ServerSocket serverSocket;
@@ -85,20 +93,14 @@ public class MjpegServer {
         while (running) {
             try {
                 Socket s = serverSocket.accept();
-                if (!clientSlots.tryAcquire()) {
+                if (!shortSlots.tryAcquire()) {
                     try {
                         s.getOutputStream().write("HTTP/1.0 503 Service Unavailable\r\nConnection: close\r\n\r\n".getBytes(StandardCharsets.US_ASCII));
                     } catch (IOException ignored) {}
                     try { s.close(); } catch (IOException ignored) {}
                     continue;
                 }
-                Thread t = new Thread(() -> {
-                    try {
-                        handle(s);
-                    } finally {
-                        clientSlots.release();
-                    }
-                }, "http-client");
+                Thread t = new Thread(() -> handle(s), "http-client");
                 t.setDaemon(true);
                 t.start();
             } catch (IOException e) {
@@ -108,10 +110,11 @@ public class MjpegServer {
     }
 
     private void handle(Socket socket) {
+        boolean holdingShort = true;
         try {
             socket.setTcpNoDelay(true);
             socket.setSoTimeout(10_000);
-            InputStream in = socket.getInputStream();
+            InputStream in = new BufferedInputStream(socket.getInputStream(), 4096);
             String requestLine = readLineBounded(in, MAX_HEADER_LINE);
             if (requestLine == null) return;
 
@@ -125,6 +128,12 @@ public class MjpegServer {
                             line.substring(colon + 1).trim());
                 }
                 hdrCount++;
+            }
+
+            OutputStream out = new BufferedOutputStream(socket.getOutputStream(), 32 * 1024);
+            if (!isValidHost(headers.get("host"))) {
+                serveError(out, "403 Forbidden", "{\"ok\":false,\"error\":\"Invalid Host\"}");
+                return;
             }
 
             String method = "GET";
@@ -141,20 +150,41 @@ public class MjpegServer {
                 query = rawPath.substring(qIdx + 1);
             }
 
-            OutputStream out = new BufferedOutputStream(socket.getOutputStream(), 32 * 1024);
             if ("/video".equals(path) || "/videofeed".equals(path)) {
-                serveMjpeg(out);
+                shortSlots.release();
+                holdingShort = false;
+                if (!videoSlots.tryAcquire()) {
+                    serveError(out, "503 Service Unavailable", "{\"ok\":false,\"error\":\"Too many video clients\"}");
+                    return;
+                }
+                try {
+                    serveMjpeg(out);
+                } finally {
+                    videoSlots.release();
+                }
             } else if (path.startsWith("/shot") || path.startsWith("/photo")) {
                 serveShot(out);
             } else if ("/audio.wav".equals(path) || "/audio".equals(path)) {
-                serveAudioWav(out);
+                shortSlots.release();
+                holdingShort = false;
+                if (!audioSlots.tryAcquire()) {
+                    serveError(out, "503 Service Unavailable", "{\"ok\":false,\"error\":\"Too many audio clients\"}");
+                    return;
+                }
+                try {
+                    serveAudioWav(out);
+                } finally {
+                    audioSlots.release();
+                }
             } else if ("/status".equals(path) || "/api/status".equals(path)) {
                 serveJson(out, controller.getStatusJson());
             } else if ("/api/config".equals(path)) {
+                String expectedToken = controller.getApiToken();
                 if (!"POST".equals(method)) {
                     serveError(out, "405 Method Not Allowed", "{\"ok\":false,\"error\":\"POST required\"}");
-                } else if (!"1".equals(headers.get("x-portal-request"))) {
-                    serveError(out, "403 Forbidden", "{\"ok\":false,\"error\":\"Missing X-Portal-Request header\"}");
+                } else if (!"1".equals(headers.get("x-portal-request"))
+                        || expectedToken == null || !expectedToken.equals(headers.get("x-portal-token"))) {
+                    serveError(out, "403 Forbidden", "{\"ok\":false,\"error\":\"Invalid or missing token\"}");
                 } else {
                     serveJson(out, controller.applyConfigParams(parseQuery(query)));
                 }
@@ -163,8 +193,24 @@ public class MjpegServer {
             }
         } catch (IOException ignored) {
         } finally {
+            if (holdingShort) shortSlots.release();
             try { socket.close(); } catch (IOException ignored) {}
         }
+    }
+
+    private static boolean isValidHost(String host) {
+        if (host == null || host.isEmpty()) return true;
+        String h = host.trim().toLowerCase(Locale.US);
+        if (h.startsWith("[")) {
+            int close = h.indexOf(']');
+            if (close < 0) return false;
+            String inside = h.substring(1, close);
+            return inside.matches("[0-9a-f:]+");
+        }
+        int colon = h.lastIndexOf(':');
+        if (colon > 0) h = h.substring(0, colon);
+        if ("localhost".equals(h)) return true;
+        return h.matches("\\d{1,3}(\\.\\d{1,3}){3}");
     }
 
     private static String readLineBounded(InputStream in, int maxLen) throws IOException {
@@ -209,9 +255,14 @@ public class MjpegServer {
             out.flush();
 
             long lastSeq = -1;
+            long lastFrameMs = SystemClock.elapsedRealtime();
             while (running) {
                 FrameHolder.Frame f = frames.awaitNewer(lastSeq, 4000);
-                if (f == null) continue;
+                if (f == null) {
+                    if (SystemClock.elapsedRealtime() - lastFrameMs > STREAM_IDLE_TIMEOUT_MS) break;
+                    continue;
+                }
+                lastFrameMs = SystemClock.elapsedRealtime();
                 lastSeq = f.seq;
                 String part =
                         "--" + BOUNDARY + "\r\n" +
@@ -281,6 +332,7 @@ public class MjpegServer {
             out.write(buildStreamingWavHeader(AudioEngine.SAMPLE_RATE, AudioEngine.CHANNELS, 16));
             out.flush();
 
+            long lastChunkMs = SystemClock.elapsedRealtime();
             while (running) {
                 byte[] chunk;
                 try {
@@ -289,9 +341,12 @@ public class MjpegServer {
                     break;
                 }
                 if (chunk == null) {
-                    if (!ae.isCapturing()) break;
+                    if (!ae.isCapturing() || (SystemClock.elapsedRealtime() - lastChunkMs > STREAM_IDLE_TIMEOUT_MS)) {
+                        break;
+                    }
                     continue;
                 }
+                lastChunkMs = SystemClock.elapsedRealtime();
                 out.write(chunk);
                 out.flush();
             }
@@ -392,10 +447,11 @@ public class MjpegServer {
                 + "</div>"
                 + "<script>"
                 + "var cur={};"
+                + "var TOKEN='" + (controller.getApiToken() != null ? controller.getApiToken() : "") + "';"
                 + "var bgs=[['off','Off'],['blur','Blur'],['bg_01','BBC Lab'],['bg_02','TV Studio'],['bg_03','Toy Story'],['bg_04','Incredibles'],['bg_05','Simpsons'],['bg_06','Office'],['bg_07','War Room'],['bg_08','Cockpit'],['bg_09','Up House'],['bg_10','TARDIS']];"
                 + "document.getElementById('bgrow').innerHTML=bgs.map(b=>\"<button id='bg_\"+b[0]+\"' onclick=\\\"cfg('bg=\"+b[0]+\"')\\\">\"+b[1]+\"</button>\").join('');"
                 + "document.getElementById('rtsp').textContent='rtsp://'+location.hostname+':8554/stream';"
-                + "function cfg(q){fetch('/api/config?'+q,{method:'POST',headers:{'X-Portal-Request':'1'}}).then(r=>r.json()).then(render);}"
+                + "function cfg(q){fetch('/api/config?'+q,{method:'POST',headers:{'X-Portal-Request':'1','X-Portal-Token':TOKEN}}).then(r=>r.json()).then(render);}"
                 + "function toggleAudio(){cfg('audio='+(!cur.audioEnabled));}"
                 + "function toggleAec(){cfg('aec='+(!cur.audioAec));}"
                 + "function toggleAlways(){cfg('alwaysOn='+(!cur.alwaysOn));}"

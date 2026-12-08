@@ -7,7 +7,7 @@ import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
-import android.graphics.Rect;
+import android.graphics.SurfaceTexture;
 import android.hardware.camera2.CameraAccessException;
 import android.hardware.camera2.CameraCaptureSession;
 import android.hardware.camera2.CameraCharacteristics;
@@ -27,8 +27,6 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.TimeUnit;
 
 /**
  * Portal Meeting Foreground Service (0 root / 0 uid 0):
@@ -48,6 +46,7 @@ public class CameraService extends Service implements MjpegServer.Controller, Rt
     private static final long IDLE_SHUTDOWN_MS = 8000L;
     private static final long SHOT_DEMAND_TTL_MS = 4000L;
     private static final long WAKELOCK_TIMEOUT_MS = 10 * 60 * 1000L;
+    private static final long WAKELOCK_RENEW_MS = 5 * 60 * 1000L;
 
     private static volatile CameraService sInstance;
 
@@ -58,7 +57,6 @@ public class CameraService extends Service implements MjpegServer.Controller, Rt
     private CameraManager cameraManager;
     private CameraDevice cameraDevice;
     private CameraCaptureSession captureSession;
-    private Rect sensorActiveArray;
 
     private H264Encoder h264Encoder;
     private AudioEngine audioEngine;
@@ -76,6 +74,15 @@ public class CameraService extends Service implements MjpegServer.Controller, Rt
     private volatile long lastShotDemandMs = 0L;
 
     private final Runnable idleCheckRunnable = this::checkIdleShutdown;
+    private final Runnable wakeLockRenewRunnable = new Runnable() {
+        @Override
+        public void run() {
+            if (cameraOpen || (audioEngine != null && audioEngine.isCapturing())) {
+                acquireWakeLock();
+                camHandler.postDelayed(this, WAKELOCK_RENEW_MS);
+            }
+        }
+    };
 
     public static CameraService getInstance() {
         return sInstance;
@@ -145,18 +152,21 @@ public class CameraService extends Service implements MjpegServer.Controller, Rt
         camHandler.post(() -> applyPreviewSurfaceOnCamThread(surface));
     }
 
-    public void setPreviewSurfaceBlocking(Surface surface) {
-        CountDownLatch latch = new CountDownLatch(1);
+    public void detachPreviewAsync(final Surface surfaceToRelease, final SurfaceTexture stToRelease) {
         camHandler.post(() -> {
-            try {
-                applyPreviewSurfaceOnCamThread(surface);
-            } finally {
-                latch.countDown();
+            if (surfaceToRelease == null || previewSurface == surfaceToRelease) {
+                previewSurface = null;
+            }
+            if (glCompositor != null) {
+                glCompositor.detachPreviewAsync(surfaceToRelease, stToRelease);
+            } else {
+                if (surfaceToRelease != null) { try { surfaceToRelease.release(); } catch (Throwable ignored) {} }
+                if (stToRelease != null) { try { stToRelease.release(); } catch (Throwable ignored) {} }
+            }
+            if (cameraOpen && !hasAnyVideoDemand()) {
+                scheduleIdleCheck();
             }
         });
-        try {
-            latch.await(1500, TimeUnit.MILLISECONDS);
-        } catch (InterruptedException ignored) {}
     }
 
     private void applyPreviewSurfaceOnCamThread(Surface surface) {
@@ -259,6 +269,11 @@ public class CameraService extends Service implements MjpegServer.Controller, Rt
         return audioEngine;
     }
 
+    @Override
+    public String getApiToken() {
+        return getConfigCopy().apiToken;
+    }
+
     private void scheduleIdleCheck() {
         camHandler.removeCallbacks(idleCheckRunnable);
         camHandler.postDelayed(idleCheckRunnable, IDLE_SHUTDOWN_MS);
@@ -311,11 +326,18 @@ public class CameraService extends Service implements MjpegServer.Controller, Rt
             if (wakeLock != null) {
                 wakeLock.acquire(WAKELOCK_TIMEOUT_MS);
             }
+            if (camHandler != null) {
+                camHandler.removeCallbacks(wakeLockRenewRunnable);
+                camHandler.postDelayed(wakeLockRenewRunnable, WAKELOCK_RENEW_MS);
+            }
         } catch (Throwable ignored) {}
     }
 
     private void releaseWakeLock() {
         try {
+            if (camHandler != null) {
+                camHandler.removeCallbacks(wakeLockRenewRunnable);
+            }
             if (wakeLock != null && wakeLock.isHeld()) {
                 wakeLock.release();
             }
@@ -345,9 +367,6 @@ public class CameraService extends Service implements MjpegServer.Controller, Rt
                 scheduleRetry();
                 return;
             }
-
-            CameraCharacteristics chars = cameraManager.getCameraCharacteristics(chosen);
-            sensorActiveArray = chars.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE);
 
             int w = config.getWidth();
             int h = config.getHeight();
@@ -624,9 +643,9 @@ public class CameraService extends Service implements MjpegServer.Controller, Rt
         int liveFps = (glCompositor != null) ? glCompositor.getRenderFps() : 0;
         int segFps = (c.isBgEnabled() && glCompositor != null) ? glCompositor.getSegFps() : 0;
         return String.format(Locale.US,
-                "{\"ok\":true,\"version\":\"2.3.0\",\"profile\":\"%s\",\"profileLabel\":\"%s\","
+                "{\"ok\":true,\"version\":\"2.4.0\",\"profile\":\"%s\",\"profileLabel\":\"%s\","
                         + "\"bgMode\":\"%s\",\"bgLabel\":\"%s\","
-                        + "\"width\":%d,\"height\":%d,\"fps\":%d,\"segFps\":%d,\"jpegQuality\":%d,\"bitrateKbps\":%d,"
+                        + "\"width\":%d,\"height\":%d,\"mjpegWidth\":640,\"mjpegHeight\":360,\"fps\":%d,\"segFps\":%d,\"jpegQuality\":%d,\"bitrateKbps\":%d,"
                         + "\"cameraOpen\":%b,\"audioEnabled\":%b,\"audioAec\":%b,\"audioCapturing\":%b,\"micRms\":%d,\"micPeak\":%d,"
                         + "\"alwaysOn\":%b,\"httpClients\":%d,\"rtspClients\":%d,\"error\":\"%s\"}",
                 c.profile, esc(c.getProfileLabel()),

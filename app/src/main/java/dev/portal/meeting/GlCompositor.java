@@ -221,6 +221,29 @@ public class GlCompositor {
         });
     }
 
+    /**
+     * Destroys the preview EGLSurface on the GL thread first, then releases the Android Surface
+     * and optional SurfaceTexture safely without blocking the UI thread or racing eglSwapBuffers.
+     */
+    public void detachPreviewAsync(final Surface surfaceToRelease, final SurfaceTexture stToRelease) {
+        if (released) {
+            if (surfaceToRelease != null) { try { surfaceToRelease.release(); } catch (Throwable ignored) {} }
+            if (stToRelease != null) { try { stToRelease.release(); } catch (Throwable ignored) {} }
+            return;
+        }
+        glHandler.post(() -> {
+            if (surfaceToRelease == null || previewSurfaceRef == surfaceToRelease) {
+                releasePreviewEgl();
+            }
+            if (surfaceToRelease != null) {
+                try { surfaceToRelease.release(); } catch (Throwable ignored) {}
+            }
+            if (stToRelease != null) {
+                try { stToRelease.release(); } catch (Throwable ignored) {}
+            }
+        });
+    }
+
     public void setEncoderSurface(final Surface surface) {
         if (released) return;
         glHandler.post(() -> {

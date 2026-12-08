@@ -11,8 +11,8 @@ Turn a **Meta Portal / Portal+** (`aloha`, Android 9) into a low-latency PC webc
 - **Real Portal Microphone**: 48 kHz mono `AudioRecord` (`VOICE_COMMUNICATION` hardware AEC or raw `MIC`), exposed via RTSP AAC and HTTP WAV.
 - **30 fps GPU Virtual Backgrounds & Blur**: OpenGL ES 2.0 compositor (`GlCompositor`) + MediaPipe `selfie_segmenter_landscape.tflite` (`SegmenterEngine`) with 3×3 colour-guided joint bilateral edge smoothing, live switching between `Off`, `Blur`, and 10 virtual backgrounds (`bg_01`–`bg_10`) with zero camera restart.
 - **Dual Streaming Protocols**:
-  - **RTSP** (`rtsp://<portal-ip>:8554/stream`): Hardware Qualcomm Venus H.264 + AAC (`TCP interleaved` for `adb forward` + `UDP unicast`).
-  - **HTTP** (`http://<portal-ip>:8080/`): `/video` (MJPEG), `/shot.jpg`, `/audio.wav`, `/status`, `/api/config`, and browser control panel.
+  - **RTSP** (`rtsp://<portal-ip>:8554/stream`): Hardware Qualcomm Venus H.264 (`1280×720 @ 30 fps`) + AAC (`TCP interleaved` for `adb forward` + `UDP unicast`), async per-client queues.
+  - **HTTP** (`http://<portal-ip>:8080/`): `/video` (MJPEG `640×360 @ 15 fps`), `/shot.jpg` (`640×360`), `/audio.wav`, `/status`, `POST /api/config` (requires `X-Portal-Request: 1` + per-device `X-Portal-Token` and IP/`localhost` `Host` header), and browser control panel.
 - **On-Demand Standby**: Automatically closes camera & mic 8 seconds after all clients and preview disconnect (0% idle CPU).
 
 ## Quick Install (ADB, zero root)
