@@ -148,3 +148,39 @@ if (videoSetup) callback.getH264Encoder().requestKeyFrame();   // fuera del guar
 5. **R5**: cerrar todo, esperar idle, abrir `/video` con `aiservice` reteniendo Device 1 → no debe cortarse.
 6. **A4/N4**: rotar y background/foreground 30× con cámara abierta → sin abort en `eglSwapBuffers`; `dumpsys SurfaceTexture` sin fugas.
 7. **C2**: sesión RTSP de 60 min → `dumpsys power | grep PortalMeeting` muestra el wakelock renovado.
+
+---
+
+## 7. Ronda 3 — Correcciones implementadas (v2.5.0) y decisiones fuera de alcance
+
+**Versión:** `2.5.0` (`versionCode 26`) · **Commit código:** `35d72b2` · **Release:** `v2.5.0`
+
+### Implementado en v2.5.0
+
+| # | Qué se implementó | Archivo |
+|---|---|---|
+| **R2** | Debounce `requestKeyFrameDebounced()` (mín. `500 ms` entre peticiones IDR) en desbordamiento de `sendQueue` para evitar tormentas de keyframes | `RtspServer.java` |
+| **R3** | Reaper de sesiones RTSP atascadas: `lastWriteMs` actualizado tras cada `write`/`send`; si en `playing` supera `30 s` sin completar escritura, `run()` cierra la sesión y libera el slot | `RtspServer.java` |
+| **R4** | `/shot.jpg` y `/photo` liberan `shortSlots` y consumen `videoSlots` (`4` máx., `503` si está lleno), aislando `/status` y `/` | `MjpegServer.java` |
+| **R5** | `STREAM_IDLE_TIMEOUT_MS` ampliado de `15 s` a `30 s` para dar margen al arranque en frío de Camera2 | `MjpegServer.java` |
+| **R6** | `isValidHost()` permite también dominios `.local` (mDNS) además de IP literal y `localhost`, manteniendo bloqueado el DNS rebinding público | `MjpegServer.java` |
+| **R7** | `requestKeyFrameDebounced()` movido fuera del guard `videoListener == null` para pedir IDR también al reanudar `PLAY` | `RtspServer.java` |
+| **R8** | Cabecera `Cache-Control: no-store` añadida en `serveIndex()` (`/`) | `MjpegServer.java` |
+| **R9** | Comprobación del retorno `boolean posted = glHandler.post(...)` en `detachPreviewAsync()` con liberación inmediata si el looper ya cerró | `GlCompositor.java` |
+| **B5** (parcial) | Eliminado `android:usesCleartextTraffic="true"` del manifest (la app no hace peticiones salientes; `ServerSocket` no lo necesita) | `AndroidManifest.xml` |
+
+**Verificación en `192.168.1.133:5555` (v2.5.0):**
+- `GET /` incluye `Cache-Control: no-store`.
+- `Host: portal.local:8080` → `200 OK` (`version: "2.5.0"`, `fps: 33`, `cameraOpen: true`, `audioCapturing: true`); `Host: evil.attacker.com` → `403 Forbidden`.
+- `/shot.jpg` → JPEG válido `640×360`; RTSP `DESCRIBE H264: True` y `PLAY` → `118.192` bytes RTP en `1,2 s`; cero errores en `logcat`.
+
+### Dejado fuera intencionadamente (criterio de diseño / compatibilidad)
+
+1. **R1 / A2 (pedir token en `prompt()` y exigir cabecera en `/video`, `/audio.wav`, `/shot.jpg` y RTSP)**:
+   - El objetivo de Portal Meeting es ser **plug-and-play en LAN/USB con OBS Studio, VLC, Zoom y navegadores (`<img>` / `<audio>`)**. Exigir cabeceras custom en `/video` o credenciales en RTSP rompe esos clientes, y un `prompt()` para pegar 32 hex empeora la experiencia en un dispositivo sin teclado. El token en `/` sí cumple su propósito: cerrar CSRF desde webs externas y DNS rebinding (`Host`).
+2. **B5 (`targetSdk 28` y `BootReceiver exported="true"`)**:
+   - Meta Portal+ (`aloha`) corre **Android 9 (API 28)** fijo y no recibirá Android 12+; `targetSdk 28` evita restricciones innecesarias de background/storage en este hardware, y `BootReceiver` debe recibir `BOOT_COMPLETED` del sistema.
+3. **B2 (APK binario en el repo)**:
+   - Se mantiene `portal-meeting.apk` en el repo junto al Release para instalación directa en 1 comando (`adb install`), mientras que `scripts/build.sh` ya soporta keystore de release vía variables de entorno (`KEYSTORE`, `KEYSTORE_PASS`, `KEY_ALIAS`, `KEY_PASS`).
+4. **C4 (RTCP SR)**:
+   - En LAN local o túnel USB `adb forward` el jitter es mínimo y OBS/VLC/ffplay sincronizan correctamente sin añadir un socket UDP/TCP RTCP adicional.
