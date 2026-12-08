@@ -212,6 +212,12 @@ public final class H264Encoder {
 
     public synchronized void stop() {
         running = false;
+        Thread dt = drainThread;
+        drainThread = null;
+        if (dt != null) {
+            dt.interrupt();
+            try { dt.join(1500); } catch (InterruptedException ignored) {}
+        }
         MediaCodec c = codec;
         codec = null;
         if (c != null) {
@@ -221,10 +227,6 @@ public final class H264Encoder {
         if (inputSurface != null) {
             try { inputSurface.release(); } catch (Throwable ignored) {}
             inputSurface = null;
-        }
-        if (drainThread != null) {
-            drainThread.interrupt();
-            drainThread = null;
         }
     }
 }

@@ -2,9 +2,8 @@ package dev.portal.meeting;
 
 import android.util.Log;
 
-import java.io.BufferedReader;
 import java.io.IOException;
-import java.io.InputStreamReader;
+import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.DatagramPacket;
 import java.net.DatagramSocket;
@@ -14,8 +13,12 @@ import java.net.ServerSocket;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Random;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.Semaphore;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
@@ -26,6 +29,10 @@ import java.util.concurrent.atomic.AtomicInteger;
 public final class RtspServer {
     private static final String TAG = "PortalMeeting_RTSP";
     private static final int MAX_RTP_PAYLOAD = 1350;
+    private static final int MAX_RTSP_CLIENTS = 8;
+    private static final int MAX_HEADER_LINE = 2048;
+    private static final int MAX_HEADERS = 32;
+    private static final int SEND_QUEUE_CAP = 96;
 
     public interface StreamDemandCallback {
         void onRtspClientConnected();
@@ -38,6 +45,7 @@ public final class RtspServer {
     private final int port;
     private final StreamDemandCallback callback;
     private final AtomicInteger activeClients = new AtomicInteger(0);
+    private final Semaphore clientSlots = new Semaphore(MAX_RTSP_CLIENTS);
 
     private volatile boolean running = false;
     private ServerSocket serverSocket;
@@ -72,12 +80,46 @@ public final class RtspServer {
         while (running) {
             try {
                 Socket s = serverSocket.accept();
-                Thread t = new Thread(() -> new ClientSession(s).run(), "rtsp-client");
+                if (!clientSlots.tryAcquire()) {
+                    try { s.close(); } catch (IOException ignored) {}
+                    continue;
+                }
+                Thread t = new Thread(() -> {
+                    try {
+                        new ClientSession(s).run();
+                    } finally {
+                        clientSlots.release();
+                    }
+                }, "rtsp-client");
                 t.setDaemon(true);
                 t.start();
             } catch (IOException e) {
                 if (running) Log.w(TAG, "accept error", e);
             }
+        }
+    }
+
+    private static String readLineBounded(InputStream in, int maxLen) throws IOException {
+        StringBuilder sb = new StringBuilder(128);
+        int b;
+        while ((b = in.read()) != -1) {
+            if (b == '\n') break;
+            if (b == '\r') continue;
+            if (sb.length() >= maxLen) {
+                throw new IOException("RTSP header line too long");
+            }
+            sb.append((char) b);
+        }
+        if (b == -1 && sb.length() == 0) return null;
+        return sb.toString();
+    }
+
+    private static final class RtpOutbound {
+        final byte[] pkt;
+        final int udpPort;
+        RtpOutbound(byte[] pkt, int udpPort) {
+            this.pkt = pkt;
+            this.udpPort = udpPort;
         }
     }
 
@@ -108,6 +150,8 @@ public final class RtspServer {
 
         private H264Encoder.NaluListener videoListener;
         private AudioEngine.AacListener audioListener;
+        private final ArrayBlockingQueue<RtpOutbound> sendQueue = new ArrayBlockingQueue<>(SEND_QUEUE_CAP);
+        private Thread senderThread;
 
         ClientSession(Socket s) {
             this.socket = s;
@@ -116,13 +160,12 @@ public final class RtspServer {
         void run() {
             try {
                 socket.setTcpNoDelay(true);
-                socket.setSoTimeout(30_000);
+                socket.setSoTimeout(10_000);
                 out = socket.getOutputStream();
-                BufferedReader in = new BufferedReader(
-                        new InputStreamReader(socket.getInputStream(), StandardCharsets.US_ASCII));
+                InputStream in = socket.getInputStream();
 
                 while (running && !closed) {
-                    String reqLine = in.readLine();
+                    String reqLine = readLineBounded(in, MAX_HEADER_LINE);
                     if (reqLine == null) break;
                     if (reqLine.isEmpty()) continue;
 
@@ -133,12 +176,14 @@ public final class RtspServer {
 
                     Map<String, String> headers = new HashMap<>();
                     String line;
-                    while ((line = in.readLine()) != null && !line.isEmpty()) {
+                    int hdrCount = 0;
+                    while (hdrCount < MAX_HEADERS && (line = readLineBounded(in, MAX_HEADER_LINE)) != null && !line.isEmpty()) {
                         int colon = line.indexOf(':');
                         if (colon > 0) {
-                            headers.put(line.substring(0, colon).trim().toLowerCase(),
+                            headers.put(line.substring(0, colon).trim().toLowerCase(Locale.US),
                                     line.substring(colon + 1).trim());
                         }
+                        hdrCount++;
                     }
                     String cseq = headers.getOrDefault("cseq", "1");
 
@@ -283,6 +328,11 @@ public final class RtspServer {
         private void startStreaming() {
             playing = true;
             waitingForKeyFrame = true;
+            if (senderThread == null) {
+                senderThread = new Thread(this::senderLoop, "rtsp-tx-" + sessionId);
+                senderThread.setDaemon(true);
+                senderThread.start();
+            }
             if (videoSetup) {
                 H264Encoder enc = callback.getH264Encoder();
                 if (enc != null) {
@@ -314,34 +364,52 @@ public final class RtspServer {
             }
         }
 
-        private void sendH264Nalu(byte[] nalu, long ptsUs) {
-            long rtpTs = (ptsUs * 90L) / 1000L; // 90 kHz clock
+        private void senderLoop() {
             try {
-                if (nalu.length <= MAX_RTP_PAYLOAD) {
-                    sendRtpPacket(videoCh, clientVideoUdpPort, 96, true, ++videoSeq, rtpTs, videoSsrc,
-                            nalu, 0, nalu.length, null);
-                } else {
-                    // RFC 6184 FU-A fragmentation
-                    byte naluHeader = nalu[0];
-                    byte fuIndicator = (byte) ((naluHeader & 0xE0) | 28);
-                    int naluType = naluHeader & 0x1F;
-                    int offset = 1;
-                    int remaining = nalu.length - 1;
-                    boolean first = true;
-                    while (remaining > 0) {
-                        int chunk = Math.min(remaining, MAX_RTP_PAYLOAD - 2);
-                        boolean last = (remaining - chunk) == 0;
-                        byte fuHeader = (byte) (naluType | (first ? 0x80 : 0) | (last ? 0x40 : 0));
-                        byte[] prefix = new byte[]{fuIndicator, fuHeader};
-                        sendRtpPacket(videoCh, clientVideoUdpPort, 96, last, ++videoSeq, rtpTs, videoSsrc,
-                                nalu, offset, chunk, prefix);
-                        offset += chunk;
-                        remaining -= chunk;
-                        first = false;
+                while (running && !closed) {
+                    RtpOutbound item = sendQueue.poll(500, TimeUnit.MILLISECONDS);
+                    if (item == null) continue;
+                    if (tcpMode) {
+                        synchronized (writeLock) {
+                            out.write(item.pkt);
+                        }
+                    } else if (udpSocket != null && item.udpPort > 0) {
+                        InetAddress addr = socket.getInetAddress();
+                        udpSocket.send(new DatagramPacket(item.pkt, item.pkt.length, addr, item.udpPort));
                     }
                 }
+            } catch (InterruptedException ignored) {
             } catch (IOException e) {
                 closed = true;
+            }
+        }
+
+        private void sendH264Nalu(byte[] nalu, long ptsUs) {
+            long rtpTs = (ptsUs * 90L) / 1000L; // 90 kHz clock
+            int naluType = nalu[0] & 0x1F;
+            // RFC 6184: SPS (7) and PPS (8) are parameter sets, not the end of an access unit (M=0).
+            boolean singleMarker = (naluType != 7 && naluType != 8);
+            if (nalu.length <= MAX_RTP_PAYLOAD) {
+                enqueueRtpPacket(videoCh, clientVideoUdpPort, 96, singleMarker, ++videoSeq, rtpTs, videoSsrc,
+                        nalu, 0, nalu.length, null);
+            } else {
+                // RFC 6184 FU-A fragmentation
+                byte naluHeader = nalu[0];
+                byte fuIndicator = (byte) ((naluHeader & 0xE0) | 28);
+                int offset = 1;
+                int remaining = nalu.length - 1;
+                boolean first = true;
+                while (remaining > 0) {
+                    int chunk = Math.min(remaining, MAX_RTP_PAYLOAD - 2);
+                    boolean last = (remaining - chunk) == 0;
+                    byte fuHeader = (byte) (naluType | (first ? 0x80 : 0) | (last ? 0x40 : 0));
+                    byte[] prefix = new byte[]{fuIndicator, fuHeader};
+                    enqueueRtpPacket(videoCh, clientVideoUdpPort, 96, last, ++videoSeq, rtpTs, videoSsrc,
+                            nalu, offset, chunk, prefix);
+                    offset += chunk;
+                    remaining -= chunk;
+                    first = false;
+                }
             }
         }
 
@@ -354,17 +422,13 @@ public final class RtspServer {
                     (byte) ((size >> 5) & 0xFF),
                     (byte) ((size & 0x1F) << 3)
             };
-            try {
-                sendRtpPacket(audioCh, clientAudioUdpPort, 97, true, ++audioSeq, rtpTs, audioSsrc,
-                        aac, 0, size, auPrefix);
-            } catch (IOException e) {
-                closed = true;
-            }
+            enqueueRtpPacket(audioCh, clientAudioUdpPort, 97, true, ++audioSeq, rtpTs, audioSsrc,
+                    aac, 0, size, auPrefix);
         }
 
-        private void sendRtpPacket(int tcpChannel, int udpPort, int pt, boolean marker,
-                                   int seq, long ts, int ssrc,
-                                   byte[] payload, int off, int len, byte[] prefix) throws IOException {
+        private void enqueueRtpPacket(int tcpChannel, int udpPort, int pt, boolean marker,
+                                      int seq, long ts, int ssrc,
+                                      byte[] payload, int off, int len, byte[] prefix) {
             int prefixLen = (prefix != null) ? prefix.length : 0;
             int rtpLen = 12 + prefixLen + len;
             byte[] pkt = new byte[tcpMode ? (4 + rtpLen) : rtpLen];
@@ -396,14 +460,8 @@ public final class RtspServer {
             }
             System.arraycopy(payload, off, pkt, p, len);
 
-            if (tcpMode) {
-                synchronized (writeLock) {
-                    out.write(pkt);
-                }
-            } else if (udpSocket != null && udpPort > 0) {
-                InetAddress addr = socket.getInetAddress();
-                udpSocket.send(new DatagramPacket(pkt, pkt.length, addr, udpPort));
-            }
+            // Non-blocking enqueue: drop packet for slow client instead of stalling MediaCodec.
+            sendQueue.offer(new RtpOutbound(pkt, udpPort));
         }
 
         private void cleanup() {
@@ -413,6 +471,11 @@ public final class RtspServer {
             if (enc != null && videoListener != null) enc.removeListener(videoListener);
             AudioEngine ae = callback.getAudioEngine();
             if (ae != null && audioListener != null) ae.removeAacListener(audioListener);
+            if (senderThread != null) {
+                senderThread.interrupt();
+                senderThread = null;
+            }
+            sendQueue.clear();
             if (udpSocket != null) {
                 try { udpSocket.close(); } catch (Throwable ignored) {}
             }

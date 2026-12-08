@@ -25,7 +25,8 @@ import java.io.InputStream;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.FloatBuffer;
-import java.util.HashMap;
+import java.util.Iterator;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
@@ -53,6 +54,10 @@ public class GlCompositor {
     private static final int SEG_H = 144;
     private static final int BLUR_W = 320;
     private static final int BLUR_H = 180;
+    private static final int JPEG_W = 640;
+    private static final int JPEG_H = 360;
+    private static final long JPEG_MIN_INTERVAL_MS = 66L; // ~15 fps cap for MJPEG
+    private static final int MAX_BG_CACHE = 2;
 
     public interface DemandCheck {
         boolean hasJpegDemand();
@@ -118,10 +123,11 @@ public class GlCompositor {
     private boolean maskDirty = false;
     private ByteBuffer maskUploadBuf;
 
-    // Background image cache (on glThread)
-    private final Map<String, Integer> bgTextures = new HashMap<>();
+    // Background image LRU cache (on glThread, capped at MAX_BG_CACHE to bound VRAM)
+    private final Map<String, Integer> bgTextures = new LinkedHashMap<>(4, 0.75f, true);
     private int activeBgTex = 0;
     private String loadedBgMode = "";
+    private long lastJpegCaptureMs = 0L;
 
     // Reusable readback buffers
     private ByteBuffer segReadBuf;
@@ -307,7 +313,7 @@ public class GlCompositor {
         createFbo(BLUR_W, BLUR_H, fboOut); blurFboA = fboOut[0]; blurTexA = fboOut[1];
         createFbo(BLUR_W, BLUR_H, fboOut); blurFboB = fboOut[0]; blurTexB = fboOut[1];
         createFbo(frameW, frameH, fboOut); compFbo = fboOut[0]; compTex = fboOut[1];
-        createFbo(frameW, frameH, fboOut); jpegFbo = fboOut[0]; jpegTex = fboOut[1];
+        createFbo(JPEG_W, JPEG_H, fboOut); jpegFbo = fboOut[0]; jpegTex = fboOut[1];
 
         maskTex = genTexture2D();
         segReadBuf = ByteBuffer.allocateDirect(SEG_W * SEG_H * 4).order(ByteOrder.nativeOrder());
@@ -517,21 +523,25 @@ public class GlCompositor {
         // Restore pbuffer current
         EGL14.eglMakeCurrent(eglDisplay, pbufferSurface, pbufferSurface, eglContext);
 
-        // 7. Optional HTTP JPEG readback (only when /video or /shot.jpg has active demand)
-        if (demandCheck != null && demandCheck.hasJpegDemand() && jpegBusy.compareAndSet(false, true)) {
+        // 7. Optional HTTP JPEG readback (640x360 @ max 15 fps, only when /video or /shot.jpg has active demand)
+        long nowMs = SystemClock.elapsedRealtime();
+        if (demandCheck != null && demandCheck.hasJpegDemand()
+                && (nowMs - lastJpegCaptureMs) >= JPEG_MIN_INTERVAL_MS
+                && jpegBusy.compareAndSet(false, true)) {
+            lastJpegCaptureMs = nowMs;
             try {
                 GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, jpegFbo);
-                GLES20.glViewport(0, 0, frameW, frameH);
+                GLES20.glViewport(0, 0, JPEG_W, JPEG_H);
                 blitTex(outTex, 1.0f); // flip Y so glReadPixels matches Bitmap top-down
-                if (jpegReadBuf == null || jpegReadBuf.capacity() != frameW * frameH * 4) {
-                    jpegReadBuf = ByteBuffer.allocateDirect(frameW * frameH * 4).order(ByteOrder.nativeOrder());
+                if (jpegReadBuf == null || jpegReadBuf.capacity() != JPEG_W * JPEG_H * 4) {
+                    jpegReadBuf = ByteBuffer.allocateDirect(JPEG_W * JPEG_H * 4).order(ByteOrder.nativeOrder());
                 }
-                if (jpegBitmap == null || jpegBitmap.getWidth() != frameW || jpegBitmap.getHeight() != frameH) {
+                if (jpegBitmap == null || jpegBitmap.getWidth() != JPEG_W || jpegBitmap.getHeight() != JPEG_H) {
                     if (jpegBitmap != null) jpegBitmap.recycle();
-                    jpegBitmap = Bitmap.createBitmap(frameW, frameH, Bitmap.Config.ARGB_8888);
+                    jpegBitmap = Bitmap.createBitmap(JPEG_W, JPEG_H, Bitmap.Config.ARGB_8888);
                 }
                 jpegReadBuf.rewind();
-                GLES20.glReadPixels(0, 0, frameW, frameH, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, jpegReadBuf);
+                GLES20.glReadPixels(0, 0, JPEG_W, JPEG_H, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, jpegReadBuf);
                 jpegReadBuf.rewind();
                 jpegBitmap.copyPixelsFromBuffer(jpegReadBuf);
                 final int q = demandCheck.getJpegQuality();
@@ -613,6 +623,13 @@ public class GlCompositor {
                 GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, tex);
                 GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, bmp, 0);
                 bmp.recycle();
+                while (bgTextures.size() >= MAX_BG_CACHE) {
+                    Iterator<Map.Entry<String, Integer>> it = bgTextures.entrySet().iterator();
+                    if (!it.hasNext()) break;
+                    Map.Entry<String, Integer> oldest = it.next();
+                    deleteTex(oldest.getValue());
+                    it.remove();
+                }
                 bgTextures.put(mode, tex);
                 activeBgTex = tex;
                 loadedBgMode = mode;

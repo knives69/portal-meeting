@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# scripts/build.sh — Fast zero-Gradle build script for Portal Meeting v2.2.1 (zero root / zero uid 0)
+# scripts/build.sh — Fast zero-Gradle build script for Portal Meeting v2.3.0 (zero root / zero uid 0)
 #
 set -euo pipefail
 
@@ -9,20 +9,26 @@ APP_DIR="${ROOT_DIR}/app/src/main"
 LIBS_DIR="${ROOT_DIR}/libs"
 OUT_DIR="${ROOT_DIR}/build"
 
-ANDROID_JAR="/home/nuc/android-sdk/platforms/android-29/android.jar"
-AAPT2="/home/nuc/deep_carve/bt/aapt2"
-ZIPALIGN="/home/nuc/deep_carve/bt/zipalign"
-APKSIGNER="/home/nuc/deep_carve/bt/apksigner"
-D8="$(find /home/nuc/android-sdk -name d8 2>/dev/null | head -n 1 || true)"
-if [ -z "${D8}" ] || [ ! -f "${D8}" ]; then
-    D8="/home/nuc/deep_carve/bt/d8"
-fi
+SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/home/nuc/android-sdk}}"
+BT_DIR="$(ls -1d "${SDK_ROOT}/build-tools/"* 2>/dev/null | sort -V | tail -n 1 || true)"
+ANDROID_JAR="${ANDROID_JAR:-${SDK_ROOT}/platforms/android-29/android.jar}"
+AAPT2="${AAPT2:-$(command -v aapt2 || echo "${BT_DIR}/aapt2")}"
+ZIPALIGN="${ZIPALIGN:-$(command -v zipalign || echo "${BT_DIR}/zipalign")}"
+APKSIGNER="${APKSIGNER:-$(command -v apksigner || echo "${BT_DIR}/apksigner")}"
+D8="${D8:-$(command -v d8 || echo "${BT_DIR}/d8")}"
+[ -x "${AAPT2}" ] || AAPT2="/home/nuc/deep_carve/bt/aapt2"
+[ -x "${ZIPALIGN}" ] || ZIPALIGN="/home/nuc/deep_carve/bt/zipalign"
+[ -x "${APKSIGNER}" ] || APKSIGNER="/home/nuc/deep_carve/bt/apksigner"
+[ -x "${D8}" ] || D8="/home/nuc/deep_carve/bt/d8"
 
-KEYSTORE="${HOME}/.android/debug.keystore"
+KEYSTORE="${KEYSTORE:-${HOME}/.android/debug.keystore}"
+KEYSTORE_PASS="${KEYSTORE_PASS:-android}"
+KEY_ALIAS="${KEY_ALIAS:-androiddebugkey}"
+KEY_PASS="${KEY_PASS:-android}"
 if [ ! -f "${KEYSTORE}" ]; then
     mkdir -p "$(dirname "${KEYSTORE}")"
-    keytool -genkeypair -v -keystore "${KEYSTORE}" -storepass android \
-        -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 \
+    keytool -genkeypair -v -keystore "${KEYSTORE}" -storepass "${KEYSTORE_PASS}" \
+        -alias "${KEY_ALIAS}" -keypass "${KEY_PASS}" -keyalg RSA -keysize 2048 \
         -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
 fi
 
@@ -63,8 +69,9 @@ echo "[6/6] Aligning & Signing..."
 "${ZIPALIGN}" -f 4 "${OUT_DIR}/unsigned.apk" "${OUT_DIR}/aligned.apk"
 "${APKSIGNER}" sign \
     --ks "${KEYSTORE}" \
-    --ks-pass pass:android \
-    --key-pass pass:android \
+    --ks-pass "pass:${KEYSTORE_PASS}" \
+    --ks-key-alias "${KEY_ALIAS}" \
+    --key-pass "pass:${KEY_PASS}" \
     --out "${ROOT_DIR}/portal-meeting.apk" \
     "${OUT_DIR}/aligned.apk"
 

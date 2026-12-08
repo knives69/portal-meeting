@@ -3,9 +3,8 @@ package dev.portal.meeting;
 import android.util.Log;
 
 import java.io.BufferedOutputStream;
-import java.io.BufferedReader;
 import java.io.IOException;
-import java.io.InputStreamReader;
+import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
@@ -13,8 +12,10 @@ import java.net.Socket;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
+import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -26,6 +27,9 @@ import java.util.concurrent.atomic.AtomicInteger;
 public class MjpegServer {
     private static final String TAG = "PortalMeeting_HTTP";
     private static final String BOUNDARY = "portalframe";
+    private static final int MAX_HTTP_CLIENTS = 16;
+    private static final int MAX_HEADER_LINE = 2048;
+    private static final int MAX_HEADERS = 32;
 
     public interface Controller {
         void onHttpVideoDemand(boolean active);
@@ -41,6 +45,7 @@ public class MjpegServer {
     private final Controller controller;
     private final AtomicInteger mjpegClients = new AtomicInteger(0);
     private final AtomicInteger audioClients = new AtomicInteger(0);
+    private final Semaphore clientSlots = new Semaphore(MAX_HTTP_CLIENTS);
 
     private volatile boolean running;
     private ServerSocket serverSocket;
@@ -80,7 +85,20 @@ public class MjpegServer {
         while (running) {
             try {
                 Socket s = serverSocket.accept();
-                Thread t = new Thread(() -> handle(s), "http-client");
+                if (!clientSlots.tryAcquire()) {
+                    try {
+                        s.getOutputStream().write("HTTP/1.0 503 Service Unavailable\r\nConnection: close\r\n\r\n".getBytes(StandardCharsets.US_ASCII));
+                    } catch (IOException ignored) {}
+                    try { s.close(); } catch (IOException ignored) {}
+                    continue;
+                }
+                Thread t = new Thread(() -> {
+                    try {
+                        handle(s);
+                    } finally {
+                        clientSlots.release();
+                    }
+                }, "http-client");
                 t.setDaemon(true);
                 t.start();
             } catch (IOException e) {
@@ -93,17 +111,27 @@ public class MjpegServer {
         try {
             socket.setTcpNoDelay(true);
             socket.setSoTimeout(10_000);
-            BufferedReader in = new BufferedReader(
-                    new InputStreamReader(socket.getInputStream(), StandardCharsets.US_ASCII));
-            String requestLine = in.readLine();
-            String line;
-            while ((line = in.readLine()) != null && !line.isEmpty()) { /* drain headers */ }
+            InputStream in = socket.getInputStream();
+            String requestLine = readLineBounded(in, MAX_HEADER_LINE);
+            if (requestLine == null) return;
 
-            String rawPath = "/";
-            if (requestLine != null) {
-                String[] parts = requestLine.split(" ");
-                if (parts.length >= 2) rawPath = parts[1];
+            Map<String, String> headers = new HashMap<>();
+            String line;
+            int hdrCount = 0;
+            while (hdrCount < MAX_HEADERS && (line = readLineBounded(in, MAX_HEADER_LINE)) != null && !line.isEmpty()) {
+                int colon = line.indexOf(':');
+                if (colon > 0) {
+                    headers.put(line.substring(0, colon).trim().toLowerCase(Locale.US),
+                            line.substring(colon + 1).trim());
+                }
+                hdrCount++;
             }
+
+            String method = "GET";
+            String rawPath = "/";
+            String[] parts = requestLine.split(" ");
+            if (parts.length >= 1 && !parts[0].isEmpty()) method = parts[0].trim().toUpperCase(Locale.US);
+            if (parts.length >= 2) rawPath = parts[1];
 
             String path = rawPath;
             String query = "";
@@ -123,7 +151,13 @@ public class MjpegServer {
             } else if ("/status".equals(path) || "/api/status".equals(path)) {
                 serveJson(out, controller.getStatusJson());
             } else if ("/api/config".equals(path)) {
-                serveJson(out, controller.applyConfigParams(parseQuery(query)));
+                if (!"POST".equals(method)) {
+                    serveError(out, "405 Method Not Allowed", "{\"ok\":false,\"error\":\"POST required\"}");
+                } else if (!"1".equals(headers.get("x-portal-request"))) {
+                    serveError(out, "403 Forbidden", "{\"ok\":false,\"error\":\"Missing X-Portal-Request header\"}");
+                } else {
+                    serveJson(out, controller.applyConfigParams(parseQuery(query)));
+                }
             } else {
                 serveIndex(out);
             }
@@ -133,6 +167,34 @@ public class MjpegServer {
         }
     }
 
+    private static String readLineBounded(InputStream in, int maxLen) throws IOException {
+        StringBuilder sb = new StringBuilder(128);
+        int b;
+        while ((b = in.read()) != -1) {
+            if (b == '\n') break;
+            if (b == '\r') continue;
+            if (sb.length() >= maxLen) {
+                throw new IOException("Header line too long");
+            }
+            sb.append((char) b);
+        }
+        if (b == -1 && sb.length() == 0) return null;
+        return sb.toString();
+    }
+
+    private static void serveError(OutputStream out, String status, String body) throws IOException {
+        byte[] b = body.getBytes(StandardCharsets.UTF_8);
+        String header =
+                "HTTP/1.0 " + status + "\r\n" +
+                "Connection: close\r\n" +
+                "Cache-Control: no-cache\r\n" +
+                "Content-Type: application/json; charset=utf-8\r\n" +
+                "Content-Length: " + b.length + "\r\n\r\n";
+        out.write(header.getBytes(StandardCharsets.US_ASCII));
+        out.write(b);
+        out.flush();
+    }
+
     private void serveMjpeg(OutputStream out) throws IOException {
         mjpegClients.incrementAndGet();
         controller.onHttpVideoDemand(true);
@@ -140,7 +202,6 @@ public class MjpegServer {
             String header =
                     "HTTP/1.0 200 OK\r\n" +
                     "Connection: close\r\n" +
-                    "Access-Control-Allow-Origin: *\r\n" +
                     "Cache-Control: no-cache, private\r\n" +
                     "Pragma: no-cache\r\n" +
                     "Content-Type: multipart/x-mixed-replace; boundary=" + BOUNDARY + "\r\n\r\n";
@@ -183,7 +244,6 @@ public class MjpegServer {
         String header =
                 "HTTP/1.0 200 OK\r\n" +
                 "Connection: close\r\n" +
-                "Access-Control-Allow-Origin: *\r\n" +
                 "Cache-Control: no-cache, private\r\n" +
                 "Content-Type: image/jpeg\r\n" +
                 "Content-Length: " + f.data.length + "\r\n\r\n";
@@ -215,7 +275,6 @@ public class MjpegServer {
             String header =
                     "HTTP/1.0 200 OK\r\n" +
                     "Connection: close\r\n" +
-                    "Access-Control-Allow-Origin: *\r\n" +
                     "Cache-Control: no-cache, private\r\n" +
                     "Content-Type: audio/wav\r\n\r\n";
             out.write(header.getBytes(StandardCharsets.US_ASCII));
@@ -282,7 +341,6 @@ public class MjpegServer {
         String header =
                 "HTTP/1.0 200 OK\r\n" +
                 "Connection: close\r\n" +
-                "Access-Control-Allow-Origin: *\r\n" +
                 "Cache-Control: no-cache\r\n" +
                 "Content-Type: application/json; charset=utf-8\r\n" +
                 "Content-Length: " + b.length + "\r\n\r\n";
@@ -337,7 +395,7 @@ public class MjpegServer {
                 + "var bgs=[['off','Off'],['blur','Blur'],['bg_01','BBC Lab'],['bg_02','TV Studio'],['bg_03','Toy Story'],['bg_04','Incredibles'],['bg_05','Simpsons'],['bg_06','Office'],['bg_07','War Room'],['bg_08','Cockpit'],['bg_09','Up House'],['bg_10','TARDIS']];"
                 + "document.getElementById('bgrow').innerHTML=bgs.map(b=>\"<button id='bg_\"+b[0]+\"' onclick=\\\"cfg('bg=\"+b[0]+\"')\\\">\"+b[1]+\"</button>\").join('');"
                 + "document.getElementById('rtsp').textContent='rtsp://'+location.hostname+':8554/stream';"
-                + "function cfg(q){fetch('/api/config?'+q).then(r=>r.json()).then(render);}"
+                + "function cfg(q){fetch('/api/config?'+q,{method:'POST',headers:{'X-Portal-Request':'1'}}).then(r=>r.json()).then(render);}"
                 + "function toggleAudio(){cfg('audio='+(!cur.audioEnabled));}"
                 + "function toggleAec(){cfg('aec='+(!cur.audioAec));}"
                 + "function toggleAlways(){cfg('alwaysOn='+(!cur.alwaysOn));}"

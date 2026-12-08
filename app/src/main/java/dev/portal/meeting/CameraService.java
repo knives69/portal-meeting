@@ -7,19 +7,13 @@ import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
-import android.graphics.Bitmap;
-import android.graphics.Canvas;
-import android.graphics.ImageFormat;
 import android.graphics.Rect;
-import android.graphics.YuvImage;
 import android.hardware.camera2.CameraAccessException;
 import android.hardware.camera2.CameraCaptureSession;
 import android.hardware.camera2.CameraCharacteristics;
 import android.hardware.camera2.CameraDevice;
 import android.hardware.camera2.CameraManager;
 import android.hardware.camera2.CaptureRequest;
-import android.media.Image;
-import android.media.ImageReader;
 import android.os.Build;
 import android.os.Handler;
 import android.os.HandlerThread;
@@ -29,12 +23,12 @@ import android.util.Log;
 import android.util.Range;
 import android.view.Surface;
 
-import java.io.ByteArrayOutputStream;
-import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 
 /**
  * Portal Meeting Foreground Service (0 root / 0 uid 0):
@@ -53,6 +47,7 @@ public class CameraService extends Service implements MjpegServer.Controller, Rt
     private static final long RETRY_DELAY_MS = 1200L;
     private static final long IDLE_SHUTDOWN_MS = 8000L;
     private static final long SHOT_DEMAND_TTL_MS = 4000L;
+    private static final long WAKELOCK_TIMEOUT_MS = 10 * 60 * 1000L;
 
     private static volatile CameraService sInstance;
 
@@ -63,7 +58,6 @@ public class CameraService extends Service implements MjpegServer.Controller, Rt
     private CameraManager cameraManager;
     private CameraDevice cameraDevice;
     private CameraCaptureSession captureSession;
-    private ImageReader imageReader;
     private Rect sensorActiveArray;
 
     private H264Encoder h264Encoder;
@@ -80,15 +74,6 @@ public class CameraService extends Service implements MjpegServer.Controller, Rt
     private volatile int openAttempts = 0;
     private volatile String lastError = "";
     private volatile long lastShotDemandMs = 0L;
-
-    // FPS counter
-    private int fpsCounter = 0;
-    private long fpsWindowStart = 0L;
-    private volatile int measuredFps = 0;
-
-    // Reusable JPEG buffers (avoids 42MB/s GC churn of v1)
-    private byte[] reusableNv21;
-    private final ByteArrayOutputStream reusableJpegOut = new ByteArrayOutputStream(256 * 1024);
 
     private final Runnable idleCheckRunnable = this::checkIdleShutdown;
 
@@ -157,22 +142,38 @@ public class CameraService extends Service implements MjpegServer.Controller, Rt
     }
 
     public void setPreviewSurface(Surface surface) {
+        camHandler.post(() -> applyPreviewSurfaceOnCamThread(surface));
+    }
+
+    public void setPreviewSurfaceBlocking(Surface surface) {
+        CountDownLatch latch = new CountDownLatch(1);
         camHandler.post(() -> {
-            if (previewSurface == surface) return;
-            previewSurface = surface;
-            if (glCompositor != null) {
-                glCompositor.setPreviewSurface(surface, config.getWidth(), config.getHeight());
-            }
-            if (surface != null) {
-                if (!cameraOpen) {
-                    ensureStreamingStarted();
-                }
-            } else {
-                if (cameraOpen && !hasAnyVideoDemand()) {
-                    scheduleIdleCheck();
-                }
+            try {
+                applyPreviewSurfaceOnCamThread(surface);
+            } finally {
+                latch.countDown();
             }
         });
+        try {
+            latch.await(1500, TimeUnit.MILLISECONDS);
+        } catch (InterruptedException ignored) {}
+    }
+
+    private void applyPreviewSurfaceOnCamThread(Surface surface) {
+        if (previewSurface == surface) return;
+        previewSurface = surface;
+        if (glCompositor != null) {
+            glCompositor.setPreviewSurface(surface, config.getWidth(), config.getHeight());
+        }
+        if (surface != null) {
+            if (!cameraOpen) {
+                ensureStreamingStarted();
+            }
+        } else {
+            if (cameraOpen && !hasAnyVideoDemand()) {
+                scheduleIdleCheck();
+            }
+        }
     }
 
     private boolean hasHttpShotDemand() {
@@ -307,8 +308,8 @@ public class CameraService extends Service implements MjpegServer.Controller, Rt
 
     private void acquireWakeLock() {
         try {
-            if (wakeLock != null && !wakeLock.isHeld()) {
-                wakeLock.acquire();
+            if (wakeLock != null) {
+                wakeLock.acquire(WAKELOCK_TIMEOUT_MS);
             }
         } catch (Throwable ignored) {}
     }
@@ -495,42 +496,6 @@ public class CameraService extends Service implements MjpegServer.Controller, Rt
         }
     }
 
-    private void onImage(ImageReader reader) {
-        Image image = null;
-        try {
-            image = reader.acquireLatestImage();
-            if (image == null) return;
-
-            // Update live FPS counter
-            fpsCounter++;
-            long now = System.currentTimeMillis();
-            if (fpsWindowStart == 0L) {
-                fpsWindowStart = now;
-            } else if (now - fpsWindowStart >= 1000L) {
-                measuredFps = fpsCounter;
-                fpsCounter = 0;
-                fpsWindowStart = now;
-            }
-
-            // ZERO CPU JPEG encoding when only RTSP H.264 or local TextureView preview is active!
-            if (config.isBgEnabled() || !hasJpegDemand()) {
-                return;
-            }
-
-            int w = image.getWidth();
-            int h = image.getHeight();
-            byte[] nv21 = yuv420ToNv21Fast(image, w, h);
-            YuvImage yuv = new YuvImage(nv21, ImageFormat.NV21, w, h, null);
-            reusableJpegOut.reset();
-            yuv.compressToJpeg(new Rect(0, 0, w, h), config.getJpegQuality(), reusableJpegOut);
-            frameHolder.put(reusableJpegOut.toByteArray());
-        } catch (Throwable e) {
-            Log.w(TAG, "Frame encode error: " + e.getMessage());
-        } finally {
-            if (image != null) image.close();
-        }
-    }
-
     private void ensureGlCompositorStarted(int w, int h) {
         if (glCompositor == null) {
             glCompositor = new GlCompositor(this, w, h, new GlCompositor.DemandCheck() {
@@ -562,64 +527,12 @@ public class CameraService extends Service implements MjpegServer.Controller, Rt
         }
     }
 
-    private byte[] yuv420ToNv21Fast(Image image, int w, int h) {
-        int ySize = w * h;
-        int total = ySize + ySize / 2;
-        if (reusableNv21 == null || reusableNv21.length != total) {
-            reusableNv21 = new byte[total];
-        }
-        byte[] nv21 = reusableNv21;
-
-        Image.Plane[] p = image.getPlanes();
-        ByteBuffer yBuf = p[0].getBuffer();
-        ByteBuffer uBuf = p[1].getBuffer();
-        ByteBuffer vBuf = p[2].getBuffer();
-
-        int yRowStride = p[0].getRowStride();
-        if (yRowStride == w) {
-            yBuf.get(nv21, 0, ySize);
-        } else {
-            for (int row = 0; row < h; row++) {
-                yBuf.position(row * yRowStride);
-                yBuf.get(nv21, row * w, w);
-            }
-        }
-
-        int uvRowStride = p[2].getRowStride();
-        int uvPixStride = p[2].getPixelStride();
-        int chromaH = h / 2;
-        int chromaW = w / 2;
-
-        // Fast bulk path for Qualcomm semi-planar NV21 (pixelStride == 2, V immediately followed by U).
-        if (uvPixStride == 2 && uvRowStride == w && vBuf.remaining() >= (ySize / 2 - 1)) {
-            int rem = Math.min(vBuf.remaining(), ySize / 2);
-            vBuf.get(nv21, ySize, rem);
-            if (rem < ySize / 2) {
-                nv21[total - 1] = uBuf.get(uBuf.limit() - 1);
-            }
-            return nv21;
-        }
-
-        int offset = ySize;
-        for (int row = 0; row < chromaH; row++) {
-            int rowStart = row * uvRowStride;
-            for (int col = 0; col < chromaW; col++) {
-                int uvPos = rowStart + col * uvPixStride;
-                nv21[offset++] = vBuf.get(uvPos);
-                nv21[offset++] = uBuf.get(uvPos);
-            }
-        }
-        return nv21;
-    }
-
     private void closeCameraResourcesOnly() {
         try { if (captureSession != null) { captureSession.close(); captureSession = null; } } catch (Throwable ignored) {}
         try { if (cameraDevice != null) { cameraDevice.close(); cameraDevice = null; } } catch (Throwable ignored) {}
-        try { if (imageReader != null) { imageReader.close(); imageReader = null; } } catch (Throwable ignored) {}
         releaseGlCompositor();
         h264Encoder.stop();
         cameraOpen = false;
-        measuredFps = 0;
     }
 
     private void closeCameraAndVideo() {
@@ -711,7 +624,7 @@ public class CameraService extends Service implements MjpegServer.Controller, Rt
         int liveFps = (glCompositor != null) ? glCompositor.getRenderFps() : 0;
         int segFps = (c.isBgEnabled() && glCompositor != null) ? glCompositor.getSegFps() : 0;
         return String.format(Locale.US,
-                "{\"ok\":true,\"version\":\"2.2.1\",\"profile\":\"%s\",\"profileLabel\":\"%s\","
+                "{\"ok\":true,\"version\":\"2.3.0\",\"profile\":\"%s\",\"profileLabel\":\"%s\","
                         + "\"bgMode\":\"%s\",\"bgLabel\":\"%s\","
                         + "\"width\":%d,\"height\":%d,\"fps\":%d,\"segFps\":%d,\"jpegQuality\":%d,\"bitrateKbps\":%d,"
                         + "\"cameraOpen\":%b,\"audioEnabled\":%b,\"audioAec\":%b,\"audioCapturing\":%b,\"micRms\":%d,\"micPeak\":%d,"
@@ -725,7 +638,26 @@ public class CameraService extends Service implements MjpegServer.Controller, Rt
     }
 
     private static String esc(String s) {
-        return s == null ? "" : s.replace("\\", "\\\\").replace("\"", "\\\"");
+        if (s == null || s.isEmpty()) return "";
+        StringBuilder sb = new StringBuilder(s.length() + 8);
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            switch (c) {
+                case '\\': sb.append("\\\\"); break;
+                case '"': sb.append("\\\""); break;
+                case '\n': sb.append("\\n"); break;
+                case '\r': sb.append("\\r"); break;
+                case '\t': sb.append("\\t"); break;
+                default:
+                    if (c < 0x20) {
+                        sb.append(String.format(Locale.US, "\\u%04x", (int) c));
+                    } else {
+                        sb.append(c);
+                    }
+                    break;
+            }
+        }
+        return sb.toString();
     }
 
     private void startForegroundNotification(String text) {

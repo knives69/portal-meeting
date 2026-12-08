@@ -288,15 +288,19 @@ public final class AudioEngine {
             try { rec.stop(); } catch (Throwable ignored) {}
             try { rec.release(); } catch (Throwable ignored) {}
         }
+        Thread ct = captureThread;
+        captureThread = null;
+        if (ct != null) {
+            ct.interrupt();
+            try { ct.join(1500); } catch (InterruptedException ignored) {}
+        }
+        Thread at = aacDrainThread;
+        aacDrainThread = null;
+        if (at != null) {
+            at.interrupt();
+            try { at.join(1500); } catch (InterruptedException ignored) {}
+        }
         releaseCodec();
-        if (captureThread != null) {
-            captureThread.interrupt();
-            captureThread = null;
-        }
-        if (aacDrainThread != null) {
-            aacDrainThread.interrupt();
-            aacDrainThread = null;
-        }
         Log.i(TAG, "AudioEngine stopped");
     }
 }

@@ -402,7 +402,7 @@ public class MainActivity extends Activity implements TextureView.SurfaceTexture
     private void detachPreview() {
         CameraService svc = CameraService.getInstance();
         if (svc != null) {
-            svc.setPreviewSurface(null);
+            svc.setPreviewSurfaceBlocking(null);
         }
         if (previewSurface != null) {
             previewSurface.release();
