@@ -6,9 +6,10 @@
 | 2 | 2.3.0 | `ee3aa54` | `75f64536…` | 9 corregidos, 4 parciales, 2 abiertos + 10 nuevos |
 | 3 | 2.4.0 | `23104b7` | `3432a326…` | N1–N10 mayormente cerrados · 5 nuevos (R1–R5) · A2/B2/B5/C4 abiertos |
 | 4 | 2.5.0 | `35d72b2` | `bde527f0…` | R2, R4–R9 cerrados · `usesCleartextTraffic` eliminado · R3 parcial |
-| **5 (cierre)** | **2.5.1** | `v2.5.1` | `e6cc3e67…` (APK) | R3 cerrado (watchdog 5 s), `BootReceiver exported="false"`, README verificable, IP limpia |
+| 5 | 2.5.1 | `8f162ee` | `e6cc3e67…` (APK) | R3 cerrado (watchdog 5 s), `BootReceiver exported="false"`, README verificable, IP limpia |
+| **6 (final)** | **2.5.2** | `v2.5.2` | `b2ad91a0…` (APK) | Reaper blindado (`try/catch`), **C5 cerrado** (`sha256sum -c` en `fetch-deps.sh`), nits README/auditoría |
 
-**Verificación de la implementación 2.4.0**
+**Verificación de la implementación (actualizado en 2.5.2)**
 
 ```
 $ cp -a . /tmp/pm24_build && cd /tmp/pm24_build && rm -f portal-meeting.apk && bash scripts/build.sh
@@ -302,4 +303,4 @@ private void startWatchdog() {
 
 **Verificación en device pendiente (no bloqueante):** OBS ≥ 60 min, 8 sesiones RTSP que hablan y no leen (deben caer a los ~35 s), rotación 30×, `/status` con 4 `/shot.jpg` mudos, cold start con `aiservice` reteniendo Device 1, wakelock 60 min, CPU de MJPEG 640×360.
 
-**Veredicto:** listo para su propósito (webcam LAN/USB, Android 9, zero-root). No quedan hallazgos de seguridad explotables nuevos; lo pendiente es cadena de suministro (B2, C5), 2 líneas de robustez y cosmética. R1/A2 (streams y panel sin autenticación) quedan como **riesgo aceptado y documentado**.
+**Verificado en `<portal-ip>:5555` (v2.5.2):** `version: "2.5.2"`, `fps: 32`, `cameraOpen: true`, `audioCapturing: true`, cero errores en `logcat`; `scripts/fetch-deps.sh` verifica los 13 artefactos con `sha256sum -c` (**C5 cerrado**) y `reapStalledSessions()` queda blindado con `try/catch`.
