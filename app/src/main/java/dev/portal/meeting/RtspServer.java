@@ -102,12 +102,16 @@ public final class RtspServer {
     }
 
     private void reapStalledSessions() {
-        long now = SystemClock.elapsedRealtime();
-        for (ClientSession cs : sessions) {
-            if (cs.playing && !cs.closed && (now - cs.lastWriteMs) > STALLED_WRITE_TIMEOUT_MS) {
-                Log.w(TAG, "Reaping stalled RTSP session " + cs.sessionId);
-                cs.forceClose();
+        try {
+            long now = SystemClock.elapsedRealtime();
+            for (ClientSession cs : sessions) {
+                if (cs.playing && !cs.closed && (now - cs.lastWriteMs) > STALLED_WRITE_TIMEOUT_MS) {
+                    Log.w(TAG, "Reaping stalled RTSP session " + cs.sessionId);
+                    cs.forceClose();
+                }
             }
+        } catch (Throwable t) {
+            Log.w(TAG, "reaper error", t);
         }
     }
 

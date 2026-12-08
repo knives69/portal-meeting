@@ -15,7 +15,7 @@ Turn a **Meta Portal / Portal+** (`aloha`, Android 9) into a low-latency PC webc
   - **HTTP** (`http://<portal-ip>:8080/`): `/video` (MJPEG `640×360 @ 15 fps`), `/shot.jpg` (`640×360`, shares the 4-slot video pool), `/audio.wav`, `/status`, `POST /api/config` (requires `X-Portal-Request: 1` + per-device `X-Portal-Token` and IP/`.local`/`localhost` `Host` header), and browser control panel.
 - **On-Demand Standby**: Automatically closes camera & mic 8 seconds after all clients and preview disconnect (0% idle CPU).
 
-> **Security Note:** Video/audio streams (`/video`, `/shot.jpg`, `/audio.wav`, and RTSP `:8554`) are unauthenticated on the LAN by design for plug-and-play compatibility with OBS, VLC, and browsers. Use only on trusted local networks or over USB (`adb forward`).
+> **Security Note:** Video/audio streams (`/video`, `/shot.jpg`, `/audio.wav`, and RTSP `:8554`) are unauthenticated on the LAN by design for plug-and-play compatibility with OBS, VLC, and browsers, and the web dashboard (`/`) embeds the per-device token used for `/api/config`. Use only on trusted local networks or over USB (`adb forward`).
 
 ## Quick Install (ADB, zero root)
 
@@ -43,8 +43,8 @@ adb forward tcp:8554 tcp:8554
 ./scripts/build.sh
 ```
 
-## Verification (`v2.5.1`)
-- **`portal-meeting.apk` SHA-256:** `e6cc3e678e15e1a54f4358b56ad3b7a50e9ed2befb2e8627907a5f1719fbd74a`
+## Verification (`v2.5.2`)
+- **`portal-meeting.apk` SHA-256:** `b2ad91a07c81485203714af50e7c3642de864ff6873db05a580b305b7cf0b72e`
 - **Signing cert SHA-256:** `e094cdc2aea74f3f980b157f96c5e69e85ffe5d680f38ed728ca3ff606208281` (`CN=Android Debug`)
 
 ## Credits & Acknowledgements

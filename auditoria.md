@@ -278,3 +278,28 @@ private void startWatchdog() {
 - **`README.md`**: añadido aviso de seguridad LAN/USB, documentado `.local` + `videoSlots` en `/shot.jpg`, y publicados SHA-256 del APK (`e6cc3e67…`) y certificado (`e094cdc2…`).
 - **Higiene**: IP LAN sustituida por `<portal-ip>`, tabla superior actualizada y tag `v2.5.1` creado.
 - **Verificado en `<portal-ip>:5555`**: `version: "2.5.1"`, `fps: 32`, `cameraOpen: true`, `audioCapturing: true`, `RTSP PLAY` `104.739` bytes en `1,2 s`, cero errores en `logcat`.
+
+---
+
+## 10. Cierre final — estado 2.5.1 (`8f162ee`, tag `v2.5.1`)
+
+**Verificado en esta pasada:**
+- `sha256(portal-meeting.apk)` = `e6cc3e678e15e1a54f4358b56ad3b7a50e9ed2befb2e8627907a5f1719fbd74a` → coincide con el README.
+- Rebuild limpio desde HEAD: `classes.dex` `c358d08d…` idéntico, todas las entradas del ZIP coinciden, `versionCode 27`.
+- Manifest del APK: sin `usesCleartextTraffic`, sin `debuggable`, `targetSdk 28`, receiver no exportado, actividad launcher exportada (correcto).
+- Sin cabeceras CORS, sin `TODO/FIXME`, sin datos sensibles en `logcat`, `javac -Xlint:all` = 5 warnings (solo deprecación de `Notification.Builder`).
+- `RtspServer`: reaper único cada 5 s (`ScheduledExecutorService` + `Set` concurrente) — cierra R3 de forma correcta y más limpia que el parche propuesto en §8.2.
+
+**Pendiente real (3 items técnicos):**
+
+| # | Item | Esfuerzo | Nota |
+|---|---|---|---|
+| 1 | **B2** — firma release + sacar el APK (14 MB) del repo, o dejar solo el Release asset con `sha256` | 30-60 min | `.git` ya son 53 MB (8 blobs del APK). Mitigado hoy por el `sha256` del README, pero cada versión futura lo invalida |
+| 2 | **C5** — `scripts/fetch-deps.sh` sin verificación: 0 líneas de `sha256` para 12 artefactos de Google/Maven, con `libs/` gitignored ⇒ build limpio descarga sin verificar | 20 min | Añadir `sha256sum -c` por artefacto |
+| 3 | **Robustez del reaper** — `reapStalledSessions()` sin `try/catch`: `scheduleWithFixedDelay` cancela la tarea si lanza una vez y el reaper queda muerto en silencio | 2 min | Blindar con `try { … } catch (Throwable t) { Log.w(…) }` |
+
+**Nits documentales (5 min):** el encabezado «Verificación de la implementación **2.4.0**» delante de la tabla 2.5.1; la frase de §8.5 quedó «Se publica la IP LAN real (`<portal-ip>:5555`)» tras el reemplazo; el README no advierte de que el panel publica el token de `/api/config`; y la medición «104.739 bytes en 1,2 s» (~700 kbps) no cuadra con 6 Mbps CBR.
+
+**Verificación en device pendiente (no bloqueante):** OBS ≥ 60 min, 8 sesiones RTSP que hablan y no leen (deben caer a los ~35 s), rotación 30×, `/status` con 4 `/shot.jpg` mudos, cold start con `aiservice` reteniendo Device 1, wakelock 60 min, CPU de MJPEG 640×360.
+
+**Veredicto:** listo para su propósito (webcam LAN/USB, Android 9, zero-root). No quedan hallazgos de seguridad explotables nuevos; lo pendiente es cadena de suministro (B2, C5), 2 líneas de robustez y cosmética. R1/A2 (streams y panel sin autenticación) quedan como **riesgo aceptado y documentado**.
