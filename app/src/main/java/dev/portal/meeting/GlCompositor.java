@@ -51,7 +51,7 @@ public class GlCompositor {
     private static final int EGL_RECORDABLE_ANDROID = 0x3142;
 
     private static final int SEG_W = 256;
-    private static final int SEG_H = 144;
+    private static final int SEG_H = 256;
     private static final int BLUR_W = 320;
     private static final int BLUR_H = 180;
     private static final int JPEG_W = 640;

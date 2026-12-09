@@ -10,6 +10,8 @@ Turn a **Meta Portal / Portal+** (`aloha`, Android 9) or **Meta Portal TV** (`ri
 - **Meta Portal+ (`aloha`)** — confirmed working
 - **Meta Portal TV (`ripley`)** — confirmed working (reported by XDA community)
 
+> **Branch `variant/256x256`:** Uses `selfie_segmenter.tflite` (`256×256` square input, ~78% more vertical mask resolution) instead of `256×144` landscape. Runs at ~30 fps render / ~17 fps segmentation on Snapdragon 835 (vs ~31 fps / ~25 fps on `main`).
+
 ## Features
 - **720p @ 30 fps Smart Camera**: Uses Meta's AI-tracking `Device 0` (`1280×720`) with hardware dewarp.
 - **Real Portal Microphone**: 48 kHz mono `AudioRecord` (`VOICE_COMMUNICATION` hardware AEC or raw `MIC`), exposed via RTSP AAC and HTTP WAV.
@@ -47,8 +49,8 @@ adb forward tcp:8554 tcp:8554
 ./scripts/build.sh
 ```
 
-## Verification (`v2.6.0`)
-- **`portal-meeting.apk` SHA-256:** `a79d01045632e36366e4828522464adea6143e9a06a2aaa88e8ccb835d1c6108`
+## Verification (`v2.6.0-256x256`)
+- **`portal-meeting.apk` SHA-256:** `38d20de1b7a4489f6ceee4c571276bc282c3cc9084fc2576dec6208b9934ea85`
 - **Signing cert SHA-256:** `e094cdc2aea74f3f980b157f96c5e69e85ffe5d680f38ed728ca3ff606208281` (`CN=Android Debug`)
 
 ## Credits & Acknowledgements

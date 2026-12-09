@@ -30,7 +30,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
  */
 public class SegmenterEngine {
     private static final String TAG = "SegmenterEngine";
-    private static final String MODEL_ASSET = "selfie_segmenter_landscape.tflite";
+    private static final String MODEL_ASSET = "selfie_segmenter.tflite";
     private static final float EMA_STILL = 0.55f;
     private static final float EMA_MOVE = 0.88f;
     private static final float MOVE_LO = 0.20f;
