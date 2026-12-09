@@ -14,6 +14,7 @@ Turn a **Meta Portal / Portal+** (`aloha`, Android 9) or **Meta Portal TV** (`ri
 - **720p @ 30 fps Smart Camera**: Uses Meta's AI-tracking `Device 0` (`1280×720`) with hardware dewarp.
 - **Real Portal Microphone**: 48 kHz mono `AudioRecord` (`VOICE_COMMUNICATION` hardware AEC or raw `MIC`), exposed via RTSP AAC and HTTP WAV.
 - **30 fps GPU Virtual Backgrounds & Blur**: OpenGL ES 2.0 compositor (`GlCompositor`) + MediaPipe `selfie_segmenter_landscape.tflite` (`SegmenterEngine`) with dynamic synchronized ROI crop, motion-adaptive temporal EMA/hysteresis, and 3×3 colour-guided joint bilateral edge smoothing, live switching between `Off`, `Blur`, and 10 virtual backgrounds (`bg_01`–`bg_10`) with zero camera restart.
+  - *Want higher vertical mask detail?* Check out the [`variant/256x256`](https://github.com/knives69/portal-meeting/tree/variant/256x256) branch using `selfie_segmenter.tflite` (`256×256` square input, ~30 fps render / ~17 fps segmentation vs ~31 fps / ~25 fps on `main`).
 - **Dual Streaming Protocols**:
   - **RTSP** (`rtsp://<portal-ip>:8554/stream`): Hardware Qualcomm Venus H.264 (`1280×720 @ 30 fps`) + AAC (`TCP interleaved` for `adb forward` + `UDP unicast`), async per-client queues.
   - **HTTP** (`http://<portal-ip>:8080/`): `/video` (MJPEG `640×360 @ 15 fps`), `/shot.jpg` (`640×360`, shares the 4-slot video pool), `/audio.wav`, `/status`, `POST /api/config` (requires `X-Portal-Request: 1` + per-device `X-Portal-Token` and IP/`.local`/`localhost` `Host` header), and browser control panel.
