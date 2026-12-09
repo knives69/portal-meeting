@@ -880,22 +880,14 @@ public class GlCompositor {
             "}\n";
 
     private static final String FRAG_DYN =
+            "#ifdef GL_FRAGMENT_PRECISION_HIGH\n" +
+            "precision highp float;\n" +
+            "#else\n" +
             "precision mediump float;\n" +
+            "#endif\n" +
             "varying vec2 vUv;\n" +
             "uniform float uTime;\n" +
             "uniform float uMode;\n" +
-            "float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }\n" +
-            "float noise(vec2 p) {\n" +
-            "  vec2 i = floor(p), f = fract(p);\n" +
-            "  vec2 u = f * f * (3.0 - 2.0 * f);\n" +
-            "  return mix(mix(hash(i), hash(i + vec2(1.0, 0.0)), u.x),\n" +
-            "             mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), u.x), u.y);\n" +
-            "}\n" +
-            "float fbm(vec2 p) {\n" +
-            "  float v = 0.0, a = 0.5;\n" +
-            "  for (int i = 0; i < 4; i++) { v += a * noise(p); p *= 2.02; a *= 0.5; }\n" +
-            "  return v;\n" +
-            "}\n" +
             "vec3 neonGrid(vec2 uv) {\n" +
             "  float horizon = 0.44;\n" +
             "  vec2 p = vec2((uv.x - 0.5) * 1.777, uv.y - horizon);\n" +
@@ -916,27 +908,20 @@ public class GlCompositor {
             "  floorCol += vec3(0.9, 0.2, 0.6) * exp(-z * 12.0) * 0.65;\n" +
             "  return floorCol;\n" +
             "}\n" +
-            "vec3 spaceWarp(vec2 uv) {\n" +
-            "  vec2 p = vec2((uv.x - 0.5) * 1.777, uv.y - 0.5);\n" +
-            "  float neb = fbm(p * 2.2 + vec2(uTime * 0.05, -uTime * 0.03));\n" +
-            "  float neb2 = fbm(p * 3.8 - vec2(uTime * 0.04, uTime * 0.06));\n" +
-            "  vec3 col = vec3(0.02, 0.03, 0.08);\n" +
-            "  col += vec3(0.12, 0.35, 0.78) * smoothstep(0.35, 0.85, neb) * 0.55;\n" +
-            "  col += vec3(0.55, 0.18, 0.78) * smoothstep(0.45, 0.90, neb2) * 0.45;\n" +
-            "  for (int i = 0; i < 3; i++) {\n" +
-            "    float layer = float(i) + 1.0;\n" +
-            "    float scale = 12.0 * layer;\n" +
-            "    vec2 sp = p * scale + vec2(uTime * 0.22 * layer, uTime * 0.08 * layer);\n" +
-            "    vec2 id = floor(sp);\n" +
-            "    vec2 gv = fract(sp) - 0.5;\n" +
-            "    float rnd = hash(id + layer * 17.3);\n" +
-            "    if (rnd > 0.82) {\n" +
-            "      vec2 off = vec2(hash(id + 3.1) - 0.5, hash(id + 7.7) - 0.5) * 0.55;\n" +
-            "      float d = length(gv - off);\n" +
-            "      float tw = 0.65 + 0.35 * sin(uTime * 3.0 + rnd * 40.0);\n" +
-            "      col += vec3(0.82, 0.92, 1.0) * smoothstep(0.14, 0.01, d) * tw;\n" +
-            "    }\n" +
-            "  }\n" +
+            "vec3 aurora(vec2 uv) {\n" +
+            "  vec3 col = mix(vec3(0.02, 0.04, 0.12), vec3(0.05, 0.10, 0.22), uv.y);\n" +
+            "  float w1 = sin(uv.x * 5.0 + uTime * 1.1) * 0.12 + sin(uv.x * 11.0 - uTime * 0.7) * 0.05;\n" +
+            "  float b1 = exp(-abs(uv.y - (0.58 + w1)) * 7.5);\n" +
+            "  col += vec3(0.06, 0.92, 0.62) * b1 * 0.85;\n" +
+            "  float w2 = sin(uv.x * 4.2 - uTime * 0.9 + 1.5) * 0.14 + cos(uv.x * 8.5 + uTime * 0.8) * 0.05;\n" +
+            "  float b2 = exp(-abs(uv.y - (0.48 + w2)) * 6.5);\n" +
+            "  col += vec3(0.14, 0.78, 0.96) * b2 * 0.75;\n" +
+            "  float w3 = cos(uv.x * 3.6 + uTime * 1.3 + 2.7) * 0.11;\n" +
+            "  float b3 = exp(-abs(uv.y - (0.68 + w3)) * 8.0);\n" +
+            "  col += vec3(0.65, 0.30, 0.98) * b3 * 0.70;\n" +
+            "  vec2 sg = fract(vec2(uv.x * 24.0, uv.y * 14.0)) - 0.5;\n" +
+            "  float st = smoothstep(0.08, 0.01, length(sg)) * step(0.85, fract(sin(floor(uv.x * 24.0) * 12.9 + floor(uv.y * 14.0) * 78.2) * 4375.5));\n" +
+            "  col += vec3(0.9, 0.96, 1.0) * st * (0.55 + 0.45 * sin(uTime * 3.0 + uv.x * 20.0));\n" +
             "  return col;\n" +
             "}\n" +
             "vec3 bokehStudio(vec2 uv) {\n" +
@@ -956,23 +941,24 @@ public class GlCompositor {
             "  }\n" +
             "  return col;\n" +
             "}\n" +
-            "vec3 skyClouds(vec2 uv) {\n" +
-            "  vec3 sky = mix(vec3(0.62, 0.82, 0.96), vec3(0.18, 0.46, 0.78), smoothstep(0.05, 0.95, uv.y));\n" +
-            "  vec2 p = vec2(uv.x * 1.777, uv.y);\n" +
-            "  float sun = exp(-length(p - vec2(1.38, 0.78)) * 2.8);\n" +
-            "  sky += vec3(1.0, 0.95, 0.82) * sun * 0.35;\n" +
-            "  float c1 = fbm(vec2(p.x * 1.6 - uTime * 0.04, p.y * 2.4));\n" +
-            "  float c2 = fbm(vec2(p.x * 2.8 - uTime * 0.07 + 4.1, p.y * 3.2 + 1.7));\n" +
-            "  float cloud = smoothstep(0.46, 0.78, c1 * 0.65 + c2 * 0.35);\n" +
-            "  vec3 cloudCol = mix(vec3(0.84, 0.90, 0.96), vec3(1.0, 0.99, 0.98), smoothstep(0.45, 0.85, c1));\n" +
-            "  return mix(sky, cloudCol, cloud * 0.88);\n" +
+            "vec3 studioWave(vec2 uv) {\n" +
+            "  vec3 col = mix(vec3(0.06, 0.13, 0.25), vec3(0.16, 0.32, 0.54), uv.y * 0.75 + uv.x * 0.25);\n" +
+            "  for (int i = 0; i < 4; i++) {\n" +
+            "    float fi = float(i);\n" +
+            "    float y0 = 0.26 + fi * 0.16;\n" +
+            "    float wave = sin(uv.x * (3.2 + fi * 0.6) + uTime * (0.75 + fi * 0.18) + fi * 1.4) * 0.09;\n" +
+            "    float band = exp(-abs(uv.y - (y0 + wave)) * 9.0);\n" +
+            "    vec3 tint = mix(vec3(0.28, 0.68, 0.96), vec3(0.70, 0.88, 1.0), fi / 3.0);\n" +
+            "    col += tint * band * 0.28;\n" +
+            "  }\n" +
+            "  return col;\n" +
             "}\n" +
             "void main() {\n" +
             "  vec3 c;\n" +
             "  if (uMode < 0.5) c = neonGrid(vUv);\n" +
-            "  else if (uMode < 1.5) c = spaceWarp(vUv);\n" +
+            "  else if (uMode < 1.5) c = aurora(vUv);\n" +
             "  else if (uMode < 2.5) c = bokehStudio(vUv);\n" +
-            "  else c = skyClouds(vUv);\n" +
+            "  else c = studioWave(vUv);\n" +
             "  gl_FragColor = vec4(c, 1.0);\n" +
             "}\n";
 

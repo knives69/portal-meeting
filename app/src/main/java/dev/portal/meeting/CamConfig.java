@@ -29,7 +29,7 @@ public final class CamConfig {
             "Off", "Blur",
             "BBC Lab", "TV Studio", "Toy Story", "Incredibles", "Simpsons",
             "Office", "War Room", "Cockpit", "Up House", "TARDIS",
-            "Neon Grid", "Space Warp", "Bokeh Studio", "Sky Clouds"
+            "Neon Grid", "Aurora", "Bokeh Studio", "Studio Wave"
     };
 
     public static final int HTTP_PORT = 8080;

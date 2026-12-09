@@ -13,7 +13,7 @@ Turn a **Meta Portal / Portal+** (`aloha`, Android 9) or **Meta Portal TV** (`ri
 ## Features
 - **720p @ 30 fps Smart Camera**: Uses Meta's AI-tracking `Device 0` (`1280×720`) with hardware dewarp.
 - **Real Portal Microphone**: 48 kHz mono `AudioRecord` (`VOICE_COMMUNICATION` hardware AEC or raw `MIC`), exposed via RTSP AAC and HTTP WAV.
-- **30 fps GPU Virtual Backgrounds & Blur**: OpenGL ES 2.0 compositor (`GlCompositor`) + MediaPipe `selfie_segmenter_landscape.tflite` (`SegmenterEngine`) with dynamic synchronized ROI crop, motion-adaptive temporal EMA/hysteresis, and 3×3 colour-guided joint bilateral edge smoothing, live switching between `Off`, `Blur`, 10 static backgrounds (`bg_01`–`bg_10`), and **4 animated GPU shader backgrounds** (`Neon Grid`, `Space Warp`, `Bokeh Studio`, `Sky Clouds`) with zero camera restart.
+- **30 fps GPU Virtual Backgrounds & Blur**: OpenGL ES 2.0 compositor (`GlCompositor`) + MediaPipe `selfie_segmenter_landscape.tflite` (`SegmenterEngine`) with dynamic synchronized ROI crop, motion-adaptive temporal EMA/hysteresis, and 3×3 colour-guided joint bilateral edge smoothing, live switching between `Off`, `Blur`, 10 static backgrounds (`bg_01`–`bg_10`), and **4 animated GPU shader backgrounds** (`Neon Grid`, `Aurora`, `Bokeh Studio`, `Studio Wave`) with zero camera restart.
   - *Want higher vertical mask detail?* Check out the [`variant/256x256`](https://github.com/knives69/portal-meeting/tree/variant/256x256) branch using `selfie_segmenter.tflite` (`256×256` square input, ~30 fps render / ~17 fps segmentation vs ~31 fps / ~25 fps on `main`).
 - **Dual Streaming Protocols**:
   - **RTSP** (`rtsp://<portal-ip>:8554/stream`): Hardware Qualcomm Venus H.264 (`1280×720 @ 30 fps`) + AAC (`TCP interleaved` for `adb forward` + `UDP unicast`), async per-client queues.
@@ -48,8 +48,8 @@ adb forward tcp:8554 tcp:8554
 ./scripts/build.sh
 ```
 
-## Verification (`v2.7.0`)
-- **`portal-meeting.apk` SHA-256:** `0a7f1d901958e7da836beb692b906cc564409e59cc6f7ec4921c8ad8c784ad80`
+## Verification (`v2.7.1`)
+- **`portal-meeting.apk` SHA-256:** `6d7b8dafa5d81be92b475d61f8744ad8e3c45bf3c946ca50fce050f9b281e8a7`
 - **Signing cert SHA-256:** `e094cdc2aea74f3f980b157f96c5e69e85ffe5d680f38ed728ca3ff606208281` (`CN=Android Debug`)
 
 ## Credits & Acknowledgements

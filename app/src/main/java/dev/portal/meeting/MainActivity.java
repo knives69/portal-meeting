@@ -281,14 +281,14 @@ public class MainActivity extends Activity implements TextureView.SurfaceTexture
             c.drawLine(w * 0.25f, h * 0.58f, 0, h, p);
             c.drawLine(w * 0.75f, h * 0.58f, w, h, p);
         } else if ("dyn_02".equals(id)) {
-            p.setShader(new android.graphics.LinearGradient(0, 0, w, h, 0xFF050816, 0xFF1D1148, android.graphics.Shader.TileMode.CLAMP));
+            p.setShader(new android.graphics.LinearGradient(0, 0, w, h, 0xFF061026, 0xFF103B46, android.graphics.Shader.TileMode.CLAMP));
             c.drawRect(0, 0, w, h, p);
             p.setShader(null);
-            p.setColor(0xAA38BDF8);
-            c.drawCircle(w * 0.65f, h * 0.4f, 26f, p);
+            p.setColor(0x9910E8A0); c.drawRect(0, h * 0.28f, w, h * 0.44f, p);
+            p.setColor(0x88A855F7); c.drawRect(0, h * 0.40f, w, h * 0.56f, p);
             p.setColor(0xFFFFFFFF);
-            float[] pts = {22,18, 48,64, 72,28, 95,70, 118,22, 140,52, 34,42, 130,78};
-            for (int k = 0; k < pts.length; k += 2) c.drawCircle(pts[k], pts[k + 1], 1.8f, p);
+            float[] pts = {22,16, 54,68, 86,20, 128,62, 142,18};
+            for (int k = 0; k < pts.length; k += 2) c.drawCircle(pts[k], pts[k + 1], 1.6f, p);
         } else if ("dyn_03".equals(id)) {
             p.setShader(new android.graphics.LinearGradient(0, 0, w, h, 0xFF1B2432, 0xFF3E2D24, android.graphics.Shader.TileMode.CLAMP));
             c.drawRect(0, 0, w, h, p);
@@ -297,13 +297,11 @@ public class MainActivity extends Activity implements TextureView.SurfaceTexture
             p.setColor(0x55FB923C); c.drawCircle(w * 0.68f, h * 0.55f, 24f, p);
             p.setColor(0x66FDE68A); c.drawCircle(w * 0.52f, h * 0.28f, 13f, p);
         } else {
-            p.setShader(new android.graphics.LinearGradient(0, 0, 0, h, 0xFF2B6CB0, 0xFF90CDF4, android.graphics.Shader.TileMode.CLAMP));
+            p.setShader(new android.graphics.LinearGradient(0, 0, w, h, 0xFF0F213D, 0xFF2B588C, android.graphics.Shader.TileMode.CLAMP));
             c.drawRect(0, 0, w, h, p);
             p.setShader(null);
-            p.setColor(0xDDFFFFFF);
-            c.drawCircle(52, 52, 18, p);
-            c.drawCircle(72, 46, 22, p);
-            c.drawCircle(94, 52, 16, p);
+            p.setColor(0x557DD3FC); c.drawCircle(w * 0.3f, h * 0.6f, 45f, p);
+            p.setColor(0x44BAE6FD); c.drawCircle(w * 0.75f, h * 0.35f, 40f, p);
         }
         return bmp;
     }
