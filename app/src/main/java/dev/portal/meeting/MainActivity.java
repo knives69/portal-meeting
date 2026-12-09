@@ -238,7 +238,17 @@ public class MainActivity extends Activity implements TextureView.SurfaceTexture
         new Thread(() -> {
             for (int i = 2; i < CamConfig.BG_IDS.length; i++) {
                 final int idx = i;
-                String path = "backgrounds/" + CamConfig.BG_IDS[i] + ".jpg";
+                final String id = CamConfig.BG_IDS[i];
+                if (CamConfig.isDynamicBg(id)) {
+                    Bitmap bmp = createDynamicThumb(id);
+                    if (bmp != null) {
+                        ui.post(() -> {
+                            if (bgThumbs[idx] != null) bgThumbs[idx].setImageBitmap(bmp);
+                        });
+                    }
+                    continue;
+                }
+                String path = "backgrounds/" + id + ".jpg";
                 try (InputStream is = getAssets().open(path)) {
                     BitmapFactory.Options opts = new BitmapFactory.Options();
                     opts.inSampleSize = 4; // 320x180 crisp thumbnail, minimal RAM
@@ -251,6 +261,51 @@ public class MainActivity extends Activity implements TextureView.SurfaceTexture
                 } catch (Throwable ignored) {}
             }
         }, "bg-thumbs").start();
+    }
+
+    private static Bitmap createDynamicThumb(String id) {
+        int w = 160, h = 90;
+        Bitmap bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+        android.graphics.Canvas c = new android.graphics.Canvas(bmp);
+        android.graphics.Paint p = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+        if ("dyn_01".equals(id)) {
+            p.setShader(new android.graphics.LinearGradient(0, 0, 0, h, 0xFF1A0B3B, 0xFF3A0E5E, android.graphics.Shader.TileMode.CLAMP));
+            c.drawRect(0, 0, w, h, p);
+            p.setShader(null);
+            p.setColor(0xFFFF5E7E);
+            c.drawCircle(w * 0.5f, h * 0.45f, 22f, p);
+            p.setColor(0xFF00F0FF);
+            p.setStrokeWidth(2f);
+            c.drawLine(0, h * 0.58f, w, h * 0.58f, p);
+            c.drawLine(0, h * 0.72f, w, h * 0.72f, p);
+            c.drawLine(w * 0.25f, h * 0.58f, 0, h, p);
+            c.drawLine(w * 0.75f, h * 0.58f, w, h, p);
+        } else if ("dyn_02".equals(id)) {
+            p.setShader(new android.graphics.LinearGradient(0, 0, w, h, 0xFF050816, 0xFF1D1148, android.graphics.Shader.TileMode.CLAMP));
+            c.drawRect(0, 0, w, h, p);
+            p.setShader(null);
+            p.setColor(0xAA38BDF8);
+            c.drawCircle(w * 0.65f, h * 0.4f, 26f, p);
+            p.setColor(0xFFFFFFFF);
+            float[] pts = {22,18, 48,64, 72,28, 95,70, 118,22, 140,52, 34,42, 130,78};
+            for (int k = 0; k < pts.length; k += 2) c.drawCircle(pts[k], pts[k + 1], 1.8f, p);
+        } else if ("dyn_03".equals(id)) {
+            p.setShader(new android.graphics.LinearGradient(0, 0, w, h, 0xFF1B2432, 0xFF3E2D24, android.graphics.Shader.TileMode.CLAMP));
+            c.drawRect(0, 0, w, h, p);
+            p.setShader(null);
+            p.setColor(0x66FBBF24); c.drawCircle(w * 0.30f, h * 0.38f, 20f, p);
+            p.setColor(0x55FB923C); c.drawCircle(w * 0.68f, h * 0.55f, 24f, p);
+            p.setColor(0x66FDE68A); c.drawCircle(w * 0.52f, h * 0.28f, 13f, p);
+        } else {
+            p.setShader(new android.graphics.LinearGradient(0, 0, 0, h, 0xFF2B6CB0, 0xFF90CDF4, android.graphics.Shader.TileMode.CLAMP));
+            c.drawRect(0, 0, w, h, p);
+            p.setShader(null);
+            p.setColor(0xDDFFFFFF);
+            c.drawCircle(52, 52, 18, p);
+            c.drawCircle(72, 46, 22, p);
+            c.drawCircle(94, 52, 16, p);
+        }
+        return bmp;
     }
 
     private void cycleProfile() {

@@ -643,7 +643,7 @@ public class CameraService extends Service implements MjpegServer.Controller, Rt
         int liveFps = (glCompositor != null) ? glCompositor.getRenderFps() : 0;
         int segFps = (c.isBgEnabled() && glCompositor != null) ? glCompositor.getSegFps() : 0;
         return String.format(Locale.US,
-                "{\"ok\":true,\"version\":\"2.6.0\",\"profile\":\"%s\",\"profileLabel\":\"%s\","
+                "{\"ok\":true,\"version\":\"2.7.0\",\"profile\":\"%s\",\"profileLabel\":\"%s\","
                         + "\"bgMode\":\"%s\",\"bgLabel\":\"%s\","
                         + "\"width\":%d,\"height\":%d,\"mjpegWidth\":640,\"mjpegHeight\":360,\"fps\":%d,\"segFps\":%d,\"jpegQuality\":%d,\"bitrateKbps\":%d,"
                         + "\"cameraOpen\":%b,\"audioEnabled\":%b,\"audioAec\":%b,\"audioCapturing\":%b,\"micRms\":%d,\"micPeak\":%d,"

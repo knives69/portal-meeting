@@ -54,6 +54,8 @@ public class GlCompositor {
     private static final int SEG_H = 144;
     private static final int BLUR_W = 320;
     private static final int BLUR_H = 180;
+    private static final int DYN_W = 640;
+    private static final int DYN_H = 360;
     private static final int JPEG_W = 640;
     private static final int JPEG_H = 360;
     private static final long JPEG_MIN_INTERVAL_MS = 66L; // ~15 fps cap for MJPEG
@@ -103,6 +105,7 @@ public class GlCompositor {
     private int progTex = 0;
     private int progSeg = 0;
     private int progBlur = 0;
+    private int progDyn = 0;
     private int progComp = 0;
 
     // FBOs
@@ -110,8 +113,10 @@ public class GlCompositor {
     private int segFbo = 0, segTex = 0;
     private int blurFboA = 0, blurTexA = 0;
     private int blurFboB = 0, blurTexB = 0;
+    private int dynFbo = 0, dynTex = 0;
     private int compFbo = 0, compTex = 0;
     private int jpegFbo = 0, jpegTex = 0;
+    private final long startTimeMs = SystemClock.elapsedRealtime();
 
     // Mask & synchronized ROI state
     private int maskTex = 0;
@@ -343,6 +348,7 @@ public class GlCompositor {
         progTex = createProgram(VERT_SIMPLE, FRAG_TEX);
         progSeg = createProgram(VERT_SIMPLE, FRAG_SEG);
         progBlur = createProgram(VERT_SIMPLE, FRAG_BLUR);
+        progDyn = createProgram(VERT_SIMPLE, FRAG_DYN);
         progComp = createProgram(VERT_SIMPLE, FRAG_COMP);
 
         int[] fboOut = new int[2];
@@ -350,6 +356,7 @@ public class GlCompositor {
         createFbo(SEG_W, SEG_H, fboOut); segFbo = fboOut[0]; segTex = fboOut[1];
         createFbo(BLUR_W, BLUR_H, fboOut); blurFboA = fboOut[0]; blurTexA = fboOut[1];
         createFbo(BLUR_W, BLUR_H, fboOut); blurFboB = fboOut[0]; blurTexB = fboOut[1];
+        createFbo(DYN_W, DYN_H, fboOut); dynFbo = fboOut[0]; dynTex = fboOut[1];
         createFbo(frameW, frameH, fboOut); compFbo = fboOut[0]; compTex = fboOut[1];
         createFbo(JPEG_W, JPEG_H, fboOut); jpegFbo = fboOut[0]; jpegTex = fboOut[1];
 
@@ -394,6 +401,7 @@ public class GlCompositor {
         deleteFbo(segFbo, segTex);
         deleteFbo(blurFboA, blurTexA);
         deleteFbo(blurFboB, blurTexB);
+        deleteFbo(dynFbo, dynTex);
         deleteFbo(compFbo, compTex);
         deleteFbo(jpegFbo, jpegTex);
 
@@ -511,10 +519,14 @@ public class GlCompositor {
         int outTex = frameTex;
         if (!"off".equals(mode) && maskW > 0 && maskH > 0) {
             boolean isBlur = "blur".equals(mode);
+            boolean isDyn = CamConfig.isDynamicBg(mode);
             int bgTexId = 0;
             if (isBlur) {
                 renderBlur();
                 bgTexId = blurTexB;
+            } else if (isDyn) {
+                renderDynamicBg(dynIndex(mode));
+                bgTexId = dynTex;
             } else {
                 ensureBgTexture(mode);
                 bgTexId = activeBgTex;
@@ -542,8 +554,8 @@ public class GlCompositor {
                 GLES20.glUniform4f(GLES20.glGetUniformLocation(progComp, "uCut"), 0.34f, 0.62f, 65.0f, 2.0f);
                 GLES20.glUniform4f(GLES20.glGetUniformLocation(progComp, "uMaskRoi"),
                         activeMaskRoi[0], activeMaskRoi[1], activeMaskRoi[2], activeMaskRoi[3]);
-                // Blur FBO is GL bottom-up (flip=0), Bitmap-loaded bgTex is top-down (flip=1)
-                GLES20.glUniform1f(GLES20.glGetUniformLocation(progComp, "uFlipBg"), isBlur ? 0.0f : 1.0f);
+                // Blur and dynamic FBOs are GL bottom-up (flip=0); Bitmap-loaded bgTex is top-down (flip=1)
+                GLES20.glUniform1f(GLES20.glGetUniformLocation(progComp, "uFlipBg"), (isBlur || isDyn) ? 0.0f : 1.0f);
                 drawQuad(progComp);
                 outTex = compTex;
             }
@@ -636,6 +648,23 @@ public class GlCompositor {
         GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, blurTexA);
         GLES20.glUniform2f(GLES20.glGetUniformLocation(progBlur, "uDir"), 0.0f, 2.2f / BLUR_H);
         drawQuad(progBlur);
+    }
+
+    private static int dynIndex(String mode) {
+        if ("dyn_01".equals(mode)) return 0;
+        if ("dyn_02".equals(mode)) return 1;
+        if ("dyn_03".equals(mode)) return 2;
+        return 3;
+    }
+
+    private void renderDynamicBg(int idx) {
+        float t = ((SystemClock.elapsedRealtime() - startTimeMs) % 600000L) * 0.001f;
+        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, dynFbo);
+        GLES20.glViewport(0, 0, DYN_W, DYN_H);
+        GLES20.glUseProgram(progDyn);
+        GLES20.glUniform1f(GLES20.glGetUniformLocation(progDyn, "uTime"), t);
+        GLES20.glUniform1f(GLES20.glGetUniformLocation(progDyn, "uMode"), (float) idx);
+        drawQuad(progDyn);
     }
 
     private void uploadMaskIfDirty() {
@@ -848,6 +877,103 @@ public class GlCompositor {
             "  sum += texture2D(uTex, vUv + uDir * 3.230769) * 0.070270;\n" +
             "  sum += texture2D(uTex, vUv - uDir * 3.230769) * 0.070270;\n" +
             "  gl_FragColor = sum;\n" +
+            "}\n";
+
+    private static final String FRAG_DYN =
+            "precision mediump float;\n" +
+            "varying vec2 vUv;\n" +
+            "uniform float uTime;\n" +
+            "uniform float uMode;\n" +
+            "float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }\n" +
+            "float noise(vec2 p) {\n" +
+            "  vec2 i = floor(p), f = fract(p);\n" +
+            "  vec2 u = f * f * (3.0 - 2.0 * f);\n" +
+            "  return mix(mix(hash(i), hash(i + vec2(1.0, 0.0)), u.x),\n" +
+            "             mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), u.x), u.y);\n" +
+            "}\n" +
+            "float fbm(vec2 p) {\n" +
+            "  float v = 0.0, a = 0.5;\n" +
+            "  for (int i = 0; i < 4; i++) { v += a * noise(p); p *= 2.02; a *= 0.5; }\n" +
+            "  return v;\n" +
+            "}\n" +
+            "vec3 neonGrid(vec2 uv) {\n" +
+            "  float horizon = 0.44;\n" +
+            "  vec2 p = vec2((uv.x - 0.5) * 1.777, uv.y - horizon);\n" +
+            "  vec3 sky = mix(vec3(0.06, 0.03, 0.16), vec3(0.32, 0.07, 0.34), smoothstep(0.55, 0.0, p.y));\n" +
+            "  float sunDist = length(p - vec2(0.0, 0.16));\n" +
+            "  float sun = smoothstep(0.24, 0.23, sunDist);\n" +
+            "  float stripes = step(0.35, fract((p.y - 0.02) * 28.0 - uTime * 0.25)) + step(0.14, p.y);\n" +
+            "  vec3 sunCol = mix(vec3(1.0, 0.25, 0.55), vec3(1.0, 0.85, 0.25), clamp((p.y + 0.02) * 3.0, 0.0, 1.0));\n" +
+            "  sky += vec3(0.95, 0.25, 0.65) * exp(-sunDist * 5.0) * 0.55;\n" +
+            "  sky = mix(sky, sunCol, sun * clamp(stripes, 0.0, 1.0) * step(0.0, p.y));\n" +
+            "  if (uv.y >= horizon) return sky;\n" +
+            "  float z = max(0.02, horizon - uv.y);\n" +
+            "  vec2 g = vec2((uv.x - 0.5) * 1.777 / z, 0.55 / z + uTime * 1.8);\n" +
+            "  vec2 f = abs(fract(g) - 0.5);\n" +
+            "  float line = 1.0 - smoothstep(0.02, 0.07, min(f.x, f.y));\n" +
+            "  float fade = smoothstep(0.0, 0.25, horizon - uv.y);\n" +
+            "  vec3 floorCol = vec3(0.03, 0.02, 0.09) + vec3(0.0, 0.88, 1.0) * line * fade * 0.95;\n" +
+            "  floorCol += vec3(0.9, 0.2, 0.6) * exp(-z * 12.0) * 0.65;\n" +
+            "  return floorCol;\n" +
+            "}\n" +
+            "vec3 spaceWarp(vec2 uv) {\n" +
+            "  vec2 p = vec2((uv.x - 0.5) * 1.777, uv.y - 0.5);\n" +
+            "  float neb = fbm(p * 2.2 + vec2(uTime * 0.05, -uTime * 0.03));\n" +
+            "  float neb2 = fbm(p * 3.8 - vec2(uTime * 0.04, uTime * 0.06));\n" +
+            "  vec3 col = vec3(0.02, 0.03, 0.08);\n" +
+            "  col += vec3(0.12, 0.35, 0.78) * smoothstep(0.35, 0.85, neb) * 0.55;\n" +
+            "  col += vec3(0.55, 0.18, 0.78) * smoothstep(0.45, 0.90, neb2) * 0.45;\n" +
+            "  for (int i = 0; i < 3; i++) {\n" +
+            "    float layer = float(i) + 1.0;\n" +
+            "    float scale = 12.0 * layer;\n" +
+            "    vec2 sp = p * scale + vec2(uTime * 0.22 * layer, uTime * 0.08 * layer);\n" +
+            "    vec2 id = floor(sp);\n" +
+            "    vec2 gv = fract(sp) - 0.5;\n" +
+            "    float rnd = hash(id + layer * 17.3);\n" +
+            "    if (rnd > 0.82) {\n" +
+            "      vec2 off = vec2(hash(id + 3.1) - 0.5, hash(id + 7.7) - 0.5) * 0.55;\n" +
+            "      float d = length(gv - off);\n" +
+            "      float tw = 0.65 + 0.35 * sin(uTime * 3.0 + rnd * 40.0);\n" +
+            "      col += vec3(0.82, 0.92, 1.0) * smoothstep(0.14, 0.01, d) * tw;\n" +
+            "    }\n" +
+            "  }\n" +
+            "  return col;\n" +
+            "}\n" +
+            "vec3 bokehStudio(vec2 uv) {\n" +
+            "  vec2 p = vec2(uv.x * 1.777, uv.y);\n" +
+            "  vec3 col = mix(vec3(0.09, 0.12, 0.18), vec3(0.20, 0.14, 0.12), uv.x * 0.6 + (1.0 - uv.y) * 0.4);\n" +
+            "  col += vec3(0.22, 0.15, 0.09) * exp(-length(p - vec2(1.25, 0.65)) * 1.4);\n" +
+            "  for (int i = 0; i < 8; i++) {\n" +
+            "    float fi = float(i);\n" +
+            "    float spd = 0.12 + 0.04 * mod(fi, 3.0);\n" +
+            "    vec2 c = vec2(fract(0.13 * fi + uTime * 0.025 * (mod(fi, 2.0) * 2.0 - 1.0)) * 1.777,\n" +
+            "                  fract(0.27 * fi + uTime * spd * 0.18));\n" +
+            "    float r = 0.09 + 0.05 * mod(fi, 3.0);\n" +
+            "    float d = length(p - c);\n" +
+            "    float orb = smoothstep(r, r * 0.25, d);\n" +
+            "    vec3 tint = mix(vec3(0.95, 0.68, 0.32), vec3(0.45, 0.72, 0.95), mod(fi, 2.0) * 0.6);\n" +
+            "    col += tint * orb * 0.16;\n" +
+            "  }\n" +
+            "  return col;\n" +
+            "}\n" +
+            "vec3 skyClouds(vec2 uv) {\n" +
+            "  vec3 sky = mix(vec3(0.62, 0.82, 0.96), vec3(0.18, 0.46, 0.78), smoothstep(0.05, 0.95, uv.y));\n" +
+            "  vec2 p = vec2(uv.x * 1.777, uv.y);\n" +
+            "  float sun = exp(-length(p - vec2(1.38, 0.78)) * 2.8);\n" +
+            "  sky += vec3(1.0, 0.95, 0.82) * sun * 0.35;\n" +
+            "  float c1 = fbm(vec2(p.x * 1.6 - uTime * 0.04, p.y * 2.4));\n" +
+            "  float c2 = fbm(vec2(p.x * 2.8 - uTime * 0.07 + 4.1, p.y * 3.2 + 1.7));\n" +
+            "  float cloud = smoothstep(0.46, 0.78, c1 * 0.65 + c2 * 0.35);\n" +
+            "  vec3 cloudCol = mix(vec3(0.84, 0.90, 0.96), vec3(1.0, 0.99, 0.98), smoothstep(0.45, 0.85, c1));\n" +
+            "  return mix(sky, cloudCol, cloud * 0.88);\n" +
+            "}\n" +
+            "void main() {\n" +
+            "  vec3 c;\n" +
+            "  if (uMode < 0.5) c = neonGrid(vUv);\n" +
+            "  else if (uMode < 1.5) c = spaceWarp(vUv);\n" +
+            "  else if (uMode < 2.5) c = bokehStudio(vUv);\n" +
+            "  else c = skyClouds(vUv);\n" +
+            "  gl_FragColor = vec4(c, 1.0);\n" +
             "}\n";
 
     // PortalSnap's 3x3 colour-guided joint bilateral mask composite shader with synchronized ROI mapping

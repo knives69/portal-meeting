@@ -21,13 +21,15 @@ public final class CamConfig {
     public static final String[] BG_IDS = new String[]{
             "off", "blur",
             "bg_01", "bg_02", "bg_03", "bg_04", "bg_05",
-            "bg_06", "bg_07", "bg_08", "bg_09", "bg_10"
+            "bg_06", "bg_07", "bg_08", "bg_09", "bg_10",
+            "dyn_01", "dyn_02", "dyn_03", "dyn_04"
     };
 
     public static final String[] BG_LABELS = new String[]{
             "Off", "Blur",
             "BBC Lab", "TV Studio", "Toy Story", "Incredibles", "Simpsons",
-            "Office", "War Room", "Cockpit", "Up House", "TARDIS"
+            "Office", "War Room", "Cockpit", "Up House", "TARDIS",
+            "Neon Grid", "Space Warp", "Bokeh Studio", "Sky Clouds"
     };
 
     public static final int HTTP_PORT = 8080;
@@ -42,6 +44,10 @@ public final class CamConfig {
 
     public boolean isBgEnabled() {
         return bgMode != null && !"off".equals(bgMode);
+    }
+
+    public static boolean isDynamicBg(String id) {
+        return id != null && id.startsWith("dyn_");
     }
 
     public static boolean isValidBg(String id) {
