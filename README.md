@@ -4,7 +4,11 @@
 
 # Portal Meeting (`dev.portal.meeting`)
 
-Turn a **Meta Portal / Portal+** (`aloha`, Android 9) into a low-latency PC webcam for **Zoom, Meet, Teams, TeamViewer, and OBS Studio** over USB (`adb forward`) or Wi-Fi — **zero root / zero `uid 0` required**.
+Turn a **Meta Portal / Portal+** (`aloha`, Android 9) or **Meta Portal TV** (`ripley`) into a low-latency PC webcam for **Zoom, Meet, Teams, TeamViewer, and OBS Studio** over USB (`adb forward`) or Wi-Fi — **zero root / zero `uid 0` required**.
+
+### Tested Devices
+- **Meta Portal+ (`aloha`)** — confirmed working
+- **Meta Portal TV (`ripley`)** — confirmed working (reported by XDA community)
 
 ## Features
 - **720p @ 30 fps Smart Camera**: Uses Meta's AI-tracking `Device 0` (`1280×720`) with hardware dewarp.
