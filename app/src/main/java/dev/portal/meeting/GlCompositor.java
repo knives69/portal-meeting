@@ -101,6 +101,7 @@ public class GlCompositor {
     private FloatBuffer quadBuf;
     private int progOes = 0;
     private int progTex = 0;
+    private int progSeg = 0;
     private int progBlur = 0;
     private int progComp = 0;
 
@@ -112,7 +113,7 @@ public class GlCompositor {
     private int compFbo = 0, compTex = 0;
     private int jpegFbo = 0, jpegTex = 0;
 
-    // Mask upload state
+    // Mask & synchronized ROI state
     private int maskTex = 0;
     private int maskW = 0;
     private int maskH = 0;
@@ -120,6 +121,9 @@ public class GlCompositor {
     private byte[] pendingMaskBytes;
     private int pendingMaskW = 0;
     private int pendingMaskH = 0;
+    private final float[] pendingMaskRoi = new float[]{0f, 0f, 1f, 1f};
+    private final float[] nextSegRoi = new float[]{0f, 0f, 1f, 1f};
+    private final float[] activeMaskRoi = new float[]{0f, 0f, 1f, 1f};
     private boolean maskDirty = false;
     private ByteBuffer maskUploadBuf;
 
@@ -180,7 +184,13 @@ public class GlCompositor {
     }
 
     public void setBgMode(String mode) {
-        this.bgMode = mode != null ? mode : "off";
+        String m = mode != null ? mode : "off";
+        this.bgMode = m;
+        if ("off".equals(m)) {
+            synchronized (maskLock) {
+                nextSegRoi[0] = 0f; nextSegRoi[1] = 0f; nextSegRoi[2] = 1f; nextSegRoi[3] = 1f;
+            }
+        }
     }
 
     public void setPreviewSurface(final Surface surface, final int width, final int height) {
@@ -331,6 +341,7 @@ public class GlCompositor {
 
         progOes = createProgram(VERT_SIMPLE, FRAG_OES);
         progTex = createProgram(VERT_SIMPLE, FRAG_TEX);
+        progSeg = createProgram(VERT_SIMPLE, FRAG_SEG);
         progBlur = createProgram(VERT_SIMPLE, FRAG_BLUR);
         progComp = createProgram(VERT_SIMPLE, FRAG_COMP);
 
@@ -444,17 +455,23 @@ public class GlCompositor {
         GLES20.glUniform1i(GLES20.glGetUniformLocation(progOes, "uTex"), 0);
         drawQuad(progOes);
 
-        // 2. Submit downscaled upright frame to MediaPipe Segmenter if idle
+        // 2. Submit downscaled ROI-cropped upright frame to MediaPipe Segmenter if idle
         if (!"off".equals(mode) && segmenter.isIdle()) {
+            final float rx, ry, rw, rh;
+            synchronized (maskLock) {
+                rx = nextSegRoi[0];
+                ry = nextSegRoi[1];
+                rw = nextSegRoi[2];
+                rh = nextSegRoi[3];
+            }
             GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, segFbo);
             GLES20.glViewport(0, 0, SEG_W, SEG_H);
-            GLES20.glUseProgram(progTex);
+            GLES20.glUseProgram(progSeg);
             GLES20.glActiveTexture(GLES20.GL_TEXTURE0);
             GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, frameTex);
-            GLES20.glUniform1i(GLES20.glGetUniformLocation(progTex, "uTex"), 0);
-            // Flip Y when rendering into segFbo so glReadPixels yields top-to-bottom RGBA for Bitmap
-            GLES20.glUniform1f(GLES20.glGetUniformLocation(progTex, "uFlipY"), 1.0f);
-            drawQuad(progTex);
+            GLES20.glUniform1i(GLES20.glGetUniformLocation(progSeg, "uTex"), 0);
+            GLES20.glUniform4f(GLES20.glGetUniformLocation(progSeg, "uRoi"), rx, ry, rw, rh);
+            drawQuad(progSeg);
 
             segReadBuf.rewind();
             GLES20.glReadPixels(0, 0, SEG_W, SEG_H, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, segReadBuf);
@@ -465,17 +482,26 @@ public class GlCompositor {
             segBitmap.copyPixelsFromBuffer(segReadBuf);
 
             long tsMs = SystemClock.elapsedRealtime();
-            segmenter.submitFrame(segBitmap, tsMs, (alphaBytes, w, h) -> {
-                synchronized (maskLock) {
-                    if (pendingMaskBytes == null || pendingMaskBytes.length != alphaBytes.length) {
-                        pendingMaskBytes = new byte[alphaBytes.length];
-                    }
-                    System.arraycopy(alphaBytes, 0, pendingMaskBytes, 0, alphaBytes.length);
-                    pendingMaskW = w;
-                    pendingMaskH = h;
-                    maskDirty = true;
-                }
-            });
+            segmenter.submitFrame(segBitmap, tsMs, rx, ry, rw, rh,
+                    (alphaBytes, w, h, mrx, mry, mrw, mrh, nrx, nry, nrw, nrh) -> {
+                        synchronized (maskLock) {
+                            if (pendingMaskBytes == null || pendingMaskBytes.length != alphaBytes.length) {
+                                pendingMaskBytes = new byte[alphaBytes.length];
+                            }
+                            System.arraycopy(alphaBytes, 0, pendingMaskBytes, 0, alphaBytes.length);
+                            pendingMaskW = w;
+                            pendingMaskH = h;
+                            pendingMaskRoi[0] = mrx;
+                            pendingMaskRoi[1] = mry;
+                            pendingMaskRoi[2] = mrw;
+                            pendingMaskRoi[3] = mrh;
+                            nextSegRoi[0] = nrx;
+                            nextSegRoi[1] = nry;
+                            nextSegRoi[2] = nrw;
+                            nextSegRoi[3] = nrh;
+                            maskDirty = true;
+                        }
+                    });
         }
 
         // 3. Upload latest mask if updated
@@ -511,9 +537,11 @@ public class GlCompositor {
                 GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, bgTexId);
                 GLES20.glUniform1i(GLES20.glGetUniformLocation(progComp, "uBg"), 2);
 
-                // PortalSnap joint bilateral parameters: 1.5 mask texel tap, cutLo=0.30, cutHi=0.60, colour=60, centre=2
+                // Refined joint bilateral parameters: 1.5 mask texel tap, cutLo=0.34, cutHi=0.62, colour=65, centre=2
                 GLES20.glUniform2f(GLES20.glGetUniformLocation(progComp, "uTexel"), 1.5f / maskW, 1.5f / maskH);
-                GLES20.glUniform4f(GLES20.glGetUniformLocation(progComp, "uCut"), 0.30f, 0.60f, 60.0f, 2.0f);
+                GLES20.glUniform4f(GLES20.glGetUniformLocation(progComp, "uCut"), 0.34f, 0.62f, 65.0f, 2.0f);
+                GLES20.glUniform4f(GLES20.glGetUniformLocation(progComp, "uMaskRoi"),
+                        activeMaskRoi[0], activeMaskRoi[1], activeMaskRoi[2], activeMaskRoi[3]);
                 // Blur FBO is GL bottom-up (flip=0), Bitmap-loaded bgTex is top-down (flip=1)
                 GLES20.glUniform1f(GLES20.glGetUniformLocation(progComp, "uFlipBg"), isBlur ? 0.0f : 1.0f);
                 drawQuad(progComp);
@@ -618,6 +646,10 @@ public class GlCompositor {
             w = pendingMaskW;
             h = pendingMaskH;
             bytes = pendingMaskBytes;
+            activeMaskRoi[0] = pendingMaskRoi[0];
+            activeMaskRoi[1] = pendingMaskRoi[1];
+            activeMaskRoi[2] = pendingMaskRoi[2];
+            activeMaskRoi[3] = pendingMaskRoi[3];
             maskDirty = false;
             if (maskUploadBuf == null || maskUploadBuf.capacity() != bytes.length) {
                 maskUploadBuf = ByteBuffer.allocateDirect(bytes.length).order(ByteOrder.nativeOrder());
@@ -794,6 +826,16 @@ public class GlCompositor {
             "  gl_FragColor = texture2D(uTex, uv);\n" +
             "}\n";
 
+    private static final String FRAG_SEG =
+            "precision mediump float;\n" +
+            "varying vec2 vUv;\n" +
+            "uniform sampler2D uTex;\n" +
+            "uniform vec4 uRoi;\n" +
+            "void main() {\n" +
+            "  vec2 uv = vec2(uRoi.x + vUv.x * uRoi.z, 1.0 - (uRoi.y + vUv.y * uRoi.w));\n" +
+            "  gl_FragColor = texture2D(uTex, uv);\n" +
+            "}\n";
+
     private static final String FRAG_BLUR =
             "precision mediump float;\n" +
             "varying vec2 vUv;\n" +
@@ -808,7 +850,7 @@ public class GlCompositor {
             "  gl_FragColor = sum;\n" +
             "}\n";
 
-    // PortalSnap's 3x3 colour-guided joint bilateral mask composite shader
+    // PortalSnap's 3x3 colour-guided joint bilateral mask composite shader with synchronized ROI mapping
     private static final String FRAG_COMP =
             "precision mediump float;\n" +
             "varying vec2 vUv;\n" +
@@ -817,24 +859,33 @@ public class GlCompositor {
             "uniform sampler2D uBg;\n" +
             "uniform vec2 uTexel;\n" +
             "uniform vec4 uCut;\n" +
+            "uniform vec4 uMaskRoi;\n" +
             "uniform float uFlipBg;\n" +
             "void main() {\n" +
-            "  vec2 m = vec2(vUv.x, 1.0 - vUv.y);\n" +
             "  vec3 here = texture2D(uTexture, vUv).rgb;\n" +
+            "  vec2 bgUv = vec2(vUv.x, uFlipBg > 0.5 ? (1.0 - vUv.y) : vUv.y);\n" +
+            "  vec3 bg = texture2D(uBg, bgUv).rgb;\n" +
+            "  vec2 img = vec2(vUv.x, 1.0 - vUv.y);\n" +
+            "  vec2 m = (img - uMaskRoi.xy) / uMaskRoi.zw;\n" +
+            "  if (m.x < 0.0 || m.x > 1.0 || m.y < 0.0 || m.y > 1.0) {\n" +
+            "    gl_FragColor = vec4(bg, 1.0);\n" +
+            "    return;\n" +
+            "  }\n" +
             "  float a = 0.0;\n" +
             "  float wsum = 0.0;\n" +
             "  for (int i = -1; i <= 1; i++) {\n" +
             "    for (int j = -1; j <= 1; j++) {\n" +
-            "      vec2 o = vec2(float(i), float(j)) * uTexel;\n" +
-            "      vec3 c = texture2D(uTexture, vUv + vec2(o.x, -o.y)).rgb - here;\n" +
+            "      vec2 oMask = vec2(float(i), float(j)) * uTexel;\n" +
+            "      vec2 oCam = oMask * uMaskRoi.zw;\n" +
+            "      vec3 c = texture2D(uTexture, vUv + vec2(oCam.x, -oCam.y)).rgb - here;\n" +
             "      float w = exp(-dot(c, c) * uCut.z) * ((i == 0 && j == 0) ? uCut.w : 1.0);\n" +
-            "      a += w * texture2D(uMask, m + o).a;\n" +
+            "      vec2 mp = m + oMask;\n" +
+            "      float mv = (mp.x >= 0.0 && mp.x <= 1.0 && mp.y >= 0.0 && mp.y <= 1.0) ? texture2D(uMask, mp).a : 0.0;\n" +
+            "      a += w * mv;\n" +
             "      wsum += w;\n" +
             "    }\n" +
             "  }\n" +
             "  a = smoothstep(uCut.x, uCut.y, a / wsum);\n" +
-            "  vec2 bgUv = vec2(vUv.x, uFlipBg > 0.5 ? (1.0 - vUv.y) : vUv.y);\n" +
-            "  vec3 bg = texture2D(uBg, bgUv).rgb;\n" +
             "  gl_FragColor = vec4(mix(bg, here, a), 1.0);\n" +
             "}\n";
 }

@@ -13,7 +13,7 @@ Turn a **Meta Portal / Portal+** (`aloha`, Android 9) or **Meta Portal TV** (`ri
 ## Features
 - **720p @ 30 fps Smart Camera**: Uses Meta's AI-tracking `Device 0` (`1280×720`) with hardware dewarp.
 - **Real Portal Microphone**: 48 kHz mono `AudioRecord` (`VOICE_COMMUNICATION` hardware AEC or raw `MIC`), exposed via RTSP AAC and HTTP WAV.
-- **30 fps GPU Virtual Backgrounds & Blur**: OpenGL ES 2.0 compositor (`GlCompositor`) + MediaPipe `selfie_segmenter_landscape.tflite` (`SegmenterEngine`) with 3×3 colour-guided joint bilateral edge smoothing, live switching between `Off`, `Blur`, and 10 virtual backgrounds (`bg_01`–`bg_10`) with zero camera restart.
+- **30 fps GPU Virtual Backgrounds & Blur**: OpenGL ES 2.0 compositor (`GlCompositor`) + MediaPipe `selfie_segmenter_landscape.tflite` (`SegmenterEngine`) with dynamic synchronized ROI crop, motion-adaptive temporal EMA/hysteresis, and 3×3 colour-guided joint bilateral edge smoothing, live switching between `Off`, `Blur`, and 10 virtual backgrounds (`bg_01`–`bg_10`) with zero camera restart.
 - **Dual Streaming Protocols**:
   - **RTSP** (`rtsp://<portal-ip>:8554/stream`): Hardware Qualcomm Venus H.264 (`1280×720 @ 30 fps`) + AAC (`TCP interleaved` for `adb forward` + `UDP unicast`), async per-client queues.
   - **HTTP** (`http://<portal-ip>:8080/`): `/video` (MJPEG `640×360 @ 15 fps`), `/shot.jpg` (`640×360`, shares the 4-slot video pool), `/audio.wav`, `/status`, `POST /api/config` (requires `X-Portal-Request: 1` + per-device `X-Portal-Token` and IP/`.local`/`localhost` `Host` header), and browser control panel.
@@ -47,8 +47,8 @@ adb forward tcp:8554 tcp:8554
 ./scripts/build.sh
 ```
 
-## Verification (`v2.5.2`)
-- **`portal-meeting.apk` SHA-256:** `b2ad91a07c81485203714af50e7c3642de864ff6873db05a580b305b7cf0b72e`
+## Verification (`v2.6.0`)
+- **`portal-meeting.apk` SHA-256:** `a79d01045632e36366e4828522464adea6143e9a06a2aaa88e8ccb835d1c6108`
 - **Signing cert SHA-256:** `e094cdc2aea74f3f980b157f96c5e69e85ffe5d680f38ed728ca3ff606208281` (`CN=Android Debug`)
 
 ## Credits & Acknowledgements
