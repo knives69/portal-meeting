@@ -459,7 +459,7 @@ public class MjpegServer {
                 + "<script>"
                 + "var cur={};"
                 + "var TOKEN='" + (controller.getApiToken() != null ? controller.getApiToken() : "") + "';"
-                + "var bgs=[['off','Off'],['blur','Blur'],['bg_01','BBC Lab'],['bg_02','TV Studio'],['bg_03','Toy Story'],['bg_04','Incredibles'],['bg_05','Simpsons'],['bg_06','Office'],['bg_07','War Room'],['bg_08','Cockpit'],['bg_09','Up House'],['bg_10','TARDIS'],['dyn_01','Neon Grid'],['dyn_02','Aurora'],['dyn_03','Bokeh Studio'],['dyn_04','Studio Wave']];"
+                + "var bgs=[['off','Off'],['blur','Blur'],['bg_01','Modern Office'],['bg_02','TV Studio'],['bg_03','Toy Story'],['bg_04','Incredibles'],['bg_05','Simpsons'],['bg_06','Office'],['bg_07','War Room'],['bg_08','Home Studio'],['bg_09','Up House'],['bg_10','TARDIS'],['dyn_01','Neon Grid'],['dyn_02','Aurora'],['dyn_03','Bokeh Studio'],['dyn_04','Studio Wave']];"
                 + "document.getElementById('bgrow').innerHTML=bgs.map(b=>\"<button id='bg_\"+b[0]+\"' onclick=\\\"cfg('bg=\"+b[0]+\"')\\\">\"+b[1]+\"</button>\").join('');"
                 + "document.getElementById('rtsp').textContent='rtsp://'+location.hostname+':8554/stream';"
                 + "function cfg(q){fetch('/api/config?'+q,{method:'POST',headers:{'X-Portal-Request':'1','X-Portal-Token':TOKEN}}).then(r=>r.json()).then(render);}"

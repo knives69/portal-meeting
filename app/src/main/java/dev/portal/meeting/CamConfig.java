@@ -27,8 +27,8 @@ public final class CamConfig {
 
     public static final String[] BG_LABELS = new String[]{
             "Off", "Blur",
-            "BBC Lab", "TV Studio", "Toy Story", "Incredibles", "Simpsons",
-            "Office", "War Room", "Cockpit", "Up House", "TARDIS",
+            "Modern Office", "TV Studio", "Toy Story", "Incredibles", "Simpsons",
+            "Office", "War Room", "Home Studio", "Up House", "TARDIS",
             "Neon Grid", "Aurora", "Bokeh Studio", "Studio Wave"
     };
 

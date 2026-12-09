@@ -48,8 +48,8 @@ adb forward tcp:8554 tcp:8554
 ./scripts/build.sh
 ```
 
-## Verification (`v2.7.1`)
-- **`portal-meeting.apk` SHA-256:** `6d7b8dafa5d81be92b475d61f8744ad8e3c45bf3c946ca50fce050f9b281e8a7`
+## Verification (`v2.7.2`)
+- **`portal-meeting.apk` SHA-256:** `a35bf7686c3f92210e8e3918eb2abf2d36d8802c29d733e89a14367dbf6a4899`
 - **Signing cert SHA-256:** `e094cdc2aea74f3f980b157f96c5e69e85ffe5d680f38ed728ca3ff606208281` (`CN=Android Debug`)
 
 ## Credits & Acknowledgements
